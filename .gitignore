@@ -1,0 +1,7 @@
+tests/core-runtime.mjs
+__pycache__/
+screenshots/
+dist/
+reference/
+preview/
+.DS_Store

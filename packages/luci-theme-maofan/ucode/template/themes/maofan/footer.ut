@@ -1,0 +1,22 @@
+		{% if (!blank_page): %}
+		</div>
+		<footer>
+			<span>
+				Powered by
+				<a href="https://github.com/openwrt/luci" target="_blank" rel="noreferrer" title="{{ version.luciname }} ({{ version.luciversion }})">LuCI</a>
+				/
+				<a href="{{ entityencode(version.disturl ?? '#', true) }}" target="_blank" rel="noreferrer">
+					{{ version.distname }} {{ version.distversion }}{% if (version.distrevision): %} ({{ version.distrevision }}){% endif %}</a>
+				/
+				<span class="mf-footer-theme">MaoFan 猫点饭主题 0.8.1</span>
+				{% if (lua_active): %}
+					/ {{ _('Lua compatibility mode active') }}
+				{% endif %}
+			</span>
+			<ul class="breadcrumb pull-right" id="modemenu" style="display:none"></ul>
+		</footer>
+		<script src="{{ media }}/theme.js?v=0.8.1-1"></script>
+		<script>L.require('menu-bootstrap')</script>
+		{% endif %}
+	</body>
+</html>

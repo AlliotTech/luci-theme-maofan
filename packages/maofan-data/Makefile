@@ -1,6 +1,6 @@
 include $(TOPDIR)/rules.mk
 PKG_NAME:=maofan-data
-PKG_VERSION:=0.8.1
+PKG_VERSION:=0.8.2
 PKG_RELEASE:=1
 PKG_LICENSE:=Apache-2.0
 PKGARCH:=all
@@ -9,8 +9,8 @@ include $(INCLUDE_DIR)/package.mk
 define Package/maofan-data
   SECTION:=luci
   CATEGORY:=LuCI
-  TITLE:=Maofan data
-  DEPENDS:=+ucode +ucode-mod-fs +ucode-mod-ubus +ucode-mod-uci +ucode-mod-socket +rpcd +ip-full
+  TITLE:=MaoFan OpenWrt telemetry collector & backend
+  DEPENDS:=+ucode +ucode-mod-fs +ucode-mod-ubus +ucode-mod-uci +ucode-mod-socket +rpcd
 endef
 
 define Build/Compile

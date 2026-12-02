@@ -1,0 +1,376 @@
+#!/bin/sh
+# MaoFan（猫点饭）OpenWrt / ImmortalWrt 一键安装、升级与卸载脚本
+# 兼容 OpenWrt / ImmortalWrt / iStoreOS 23.05 / 24.10 (opkg) 及 25.12+ (apk)
+# 项目主页：https://github.com/huladabang/luci-theme-maofan
+
+set -eu
+
+REPO="huladabang/luci-theme-maofan"
+DEFAULT_VER="0.8.2"
+DEFAULT_REL="r1"
+META_URL="https://mao.fan/openwrt/theme/latest.json"
+API_URL="https://api.github.com/repos/${REPO}/releases/latest"
+MANIFEST_FILE="/etc/maofan/installed-files.list"
+
+ACTION="install"
+REQ_VER=""
+CUSTOM_MIRROR="${MIRROR:-}"
+AUTO_ENABLE=1
+TMP_DIR=""
+
+log()  { printf '[MaoFan] %s\n' "$*"; }
+warn() { printf '[MaoFan] 注意：%s\n' "$*" >&2; }
+die()  { printf '[MaoFan] 错误：%s\n' "$*" >&2; exit 1; }
+
+cleanup() {
+	[ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ] && rm -rf "$TMP_DIR"
+}
+trap cleanup EXIT INT TERM
+
+usage() {
+	cat <<'EOF'
+MaoFan（猫点饭）OpenWrt 主题与仪表盘一键安装脚本
+
+用法:
+  sh install.sh [选项]
+
+选项:
+  --version <版本>   安装指定版本（例如 0.8.2，默认自动检测最新版）
+  --mirror <前缀>    指定 GitHub 下载镜像前缀（例如 https://ghfast.top/）
+  --no-enable        仅安装/升级，不自动切换当前 LuCI 主题
+  --uninstall        卸载 MaoFan 三件套并恢复默认主题（不改动网络配置）
+  -h, --help         显示帮助信息
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		--version)
+			[ "$#" -ge 2 ] || die "--version 缺少参数"
+			REQ_VER="$2"
+			shift 2
+			;;
+		--mirror)
+			[ "$#" -ge 2 ] || die "--mirror 缺少参数"
+			CUSTOM_MIRROR="$2"
+			shift 2
+			;;
+		--no-enable)
+			AUTO_ENABLE=0
+			shift
+			;;
+		--uninstall)
+			ACTION="uninstall"
+			shift
+			;;
+		-h|--help)
+			usage
+			exit 0
+			;;
+		*)
+			die "未知参数：$1（使用 --help 查看用法）"
+			;;
+	esac
+done
+
+# 基础环境校验
+[ "$(id -u)" -eq 0 ] || die "请使用 root 权限在 OpenWrt 路由器上运行此脚本"
+[ -f /etc/openwrt_release ] || [ -d /usr/lib/lua/luci ] || [ -d /usr/share/ucode/luci ] || \
+	die "未检测到 OpenWrt / ImmortalWrt 环境，请在路由器 SSH 中运行"
+
+# 选择下载工具
+FETCH_TOOL=""
+if command -v curl >/dev/null 2>&1; then
+	FETCH_TOOL="curl"
+elif command -v uclient-fetch >/dev/null 2>&1; then
+	FETCH_TOOL="uclient-fetch"
+elif command -v wget >/dev/null 2>&1; then
+	FETCH_TOOL="wget"
+fi
+
+fetch_to_file() {
+	url="$1"
+	dest="$2"
+	timeout="${3:-20}"
+	case "$FETCH_TOOL" in
+		curl)
+			curl -fsSL --connect-timeout 8 --max-time "$timeout" -o "$dest" "$url" >/dev/null 2>&1
+			;;
+		uclient-fetch)
+			uclient-fetch -q -T "$timeout" -O "$dest" "$url" >/dev/null 2>&1
+			;;
+		wget)
+			wget -q -T "$timeout" -O "$dest" "$url" >/dev/null 2>&1
+			;;
+		*)
+			return 1
+			;;
+	esac
+}
+
+fetch_text() {
+	url="$1"
+	timeout="${2:-8}"
+	case "$FETCH_TOOL" in
+		curl)
+			curl -fsSL --connect-timeout 5 --max-time "$timeout" "$url" 2>/dev/null
+			;;
+		uclient-fetch)
+			uclient-fetch -q -T "$timeout" -O - "$url" 2>/dev/null
+			;;
+		wget)
+			wget -q -T "$timeout" -O - "$url" 2>/dev/null
+			;;
+		*)
+			return 1
+			;;
+	esac
+}
+
+# 检测包管理器：opkg (23.05 / 24.10) 或 apk (25.12+)
+PKG_MGR=""
+if command -v opkg >/dev/null 2>&1; then
+	PKG_MGR="opkg"
+elif command -v apk >/dev/null 2>&1; then
+	PKG_MGR="apk"
+else
+	die "未找到 opkg 或 apk 包管理器"
+fi
+
+# 一键卸载
+do_uninstall() {
+	log "开始卸载 MaoFan 主题与仪表盘..."
+	if command -v uci >/dev/null 2>&1; then
+		cur_theme="$(uci -q get luci.main.mediaurlbase || true)"
+		if [ "$cur_theme" = "/luci-static/maofan" ]; then
+			if [ -d /www/luci-static/argon ]; then
+				uci set luci.main.mediaurlbase='/luci-static/argon'
+				log "已将主题切回 Argon"
+			else
+				uci set luci.main.mediaurlbase='/luci-static/bootstrap'
+				log "已将主题切回 Bootstrap"
+			fi
+		fi
+		uci -q delete luci.themes.Maofan || true
+		uci commit luci >/dev/null 2>&1 || true
+	fi
+
+	[ -x /etc/init.d/maofan-collector ] && /etc/init.d/maofan-collector stop >/dev/null 2>&1 || true
+	[ -x /etc/init.d/maofan-collector ] && /etc/init.d/maofan-collector disable >/dev/null 2>&1 || true
+
+	if [ "$PKG_MGR" = "opkg" ]; then
+		opkg remove luci-theme-maofan luci-app-maofan maofan-data >/dev/null 2>&1 || true
+	fi
+
+	if [ -f "$MANIFEST_FILE" ]; then
+		while IFS= read -r fpath; do
+			[ -n "$fpath" ] || continue
+			case "$fpath" in
+				/etc/config/maofan) continue ;;
+			esac
+			rm -f "$fpath" 2>/dev/null || true
+		done < "$MANIFEST_FILE"
+		rm -f "$MANIFEST_FILE"
+	fi
+
+	rm -rf /tmp/maofan-history.json /tmp/maofan-history.json.new /tmp/maofan-wallpapers.json /tmp/luci-indexcache* /tmp/luci-modulecache
+	[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1 || true
+	log "卸载完成（已保留 /etc/config/maofan 及全部网络配置）。"
+	exit 0
+}
+
+[ "$ACTION" = "uninstall" ] && do_uninstall
+
+[ -n "$FETCH_TOOL" ] || die "未找到 curl / uclient-fetch / wget，无法下载安装包"
+
+# 检查 ucode LuCI 兼容性（OpenWrt / ImmortalWrt 23.05+）
+if [ ! -d /usr/share/ucode/luci/template ] && ! command -v ucode >/dev/null 2>&1; then
+	die "当前固件为旧版 Lua LuCI（未安装 ucode 模板引擎）。MaoFan 仅支持 OpenWrt / ImmortalWrt 23.05 / 24.10 / 25.12+。"
+fi
+
+# 检查可用磁盘空间（至少保留 300 KB）
+avail_kb="$(df -k /overlay 2>/dev/null | awk 'NR==2 {print $4}')"
+if [ -z "$avail_kb" ]; then
+	avail_kb="$(df -k / 2>/dev/null | awk 'NR==2 {print $4}')"
+fi
+if [ -n "$avail_kb" ] && [ "$avail_kb" -lt 300 ] 2>/dev/null; then
+	die "路由器剩余存储空间不足（当前约 ${avail_kb} KB，至少需要 300 KB）"
+fi
+
+# 解析版本号
+detect_latest_version() {
+	raw="$(fetch_text "$META_URL" 5 || true)"
+	ver="$(printf '%s' "$raw" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"v\{0,1\}\([0-9][0-9.]*\)".*/\1/p' | head -n 1)"
+	if [ -n "$ver" ]; then
+		printf '%s\n' "$ver"
+		return 0
+	fi
+	raw="$(fetch_text "$API_URL" 6 || true)"
+	ver="$(printf '%s' "$raw" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\{0,1\}\([0-9][0-9.]*\)".*/\1/p' | head -n 1)"
+	if [ -n "$ver" ]; then
+		printf '%s\n' "$ver"
+		return 0
+	fi
+	printf '%s\n' "$DEFAULT_VER"
+}
+
+if [ -n "$REQ_VER" ]; then
+	VERSION="$(printf '%s' "$REQ_VER" | sed 's/^[vV]//')"
+else
+	log "正在检测最新版本..."
+	VERSION="$(detect_latest_version)"
+fi
+
+case "$VERSION" in
+	*-r*)
+		PKG_VER="$VERSION"
+		TAG_VER="v$(printf '%s' "$VERSION" | sed 's/-r[0-9]*$//')"
+		;;
+	*)
+		PKG_VER="${VERSION}-${DEFAULT_REL}"
+		TAG_VER="v${VERSION}"
+		;;
+esac
+
+log "准备安装 MaoFan ${PKG_VER}（包管理器：${PKG_MGR}，下载工具：${FETCH_TOOL}）"
+
+TMP_DIR="$(mktemp -d /tmp/maofan-install.XXXXXX)"
+BASE_URL="https://github.com/${REPO}/releases/download/${TAG_VER}"
+
+download_asset() {
+	fname="$1"
+	dest="$TMP_DIR/$fname"
+	raw_url="${BASE_URL}/${fname}"
+
+	if [ -n "$CUSTOM_MIRROR" ]; then
+		m_prefix="$(printf '%s' "$CUSTOM_MIRROR" | sed 's:/*$::')"
+		if fetch_to_file "${m_prefix}/${raw_url}" "$dest" 25; then
+			return 0
+		fi
+	fi
+
+	# 优先直连 GitHub，失败自动切换国内加速镜像
+	for prefix in "" "https://ghfast.top/" "https://gh-proxy.com/"; do
+		if fetch_to_file "${prefix}${raw_url}" "$dest" 25; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+PKG1="maofan-data_${PKG_VER}_all.ipk"
+PKG2="luci-app-maofan_${PKG_VER}_all.ipk"
+PKG3="luci-theme-maofan_${PKG_VER}_all.ipk"
+
+for f in "$PKG1" "$PKG2" "$PKG3"; do
+	log "正在下载 ${f}..."
+	download_asset "$f" || die "下载 ${f} 失败，请检查网络或尝试设置 MIRROR=https://ghfast.top/"
+done
+
+# 可选 SHA256 完整性校验
+if command -v sha256sum >/dev/null 2>&1 && download_asset "SHA256SUMS.txt"; then
+	log "正在校验安装包 SHA256..."
+	(cd "$TMP_DIR" && sha256sum -c SHA256SUMS.txt >/dev/null 2>&1) || \
+		die "安装包 SHA256 校验失败，已中止安装"
+fi
+
+# 检查并补装必要依赖
+ensure_deps_opkg() {
+	missing=""
+	for dep in ucode ucode-mod-fs ucode-mod-ubus ucode-mod-uci ucode-mod-socket rpcd; do
+		if ! opkg status "$dep" 2>/dev/null | grep -q '^Status:.*installed'; then
+			missing="$missing $dep"
+		fi
+	done
+	if [ -n "$missing" ]; then
+		log "正在安装缺失依赖：${missing}..."
+		opkg update >/dev/null 2>&1 || warn "opkg update 失败，尝试直接安装"
+		# shellcheck disable=SC2086
+		opkg install $missing || die "依赖安装失败：${missing}"
+	fi
+}
+
+ensure_deps_apk() {
+	missing=""
+	for dep in ucode ucode-mod-fs ucode-mod-ubus ucode-mod-uci ucode-mod-socket rpcd; do
+		if ! apk info -e "$dep" >/dev/null 2>&1; then
+			missing="$missing $dep"
+		fi
+	done
+	if [ -n "$missing" ]; then
+		log "正在通过 apk 安装缺失依赖：${missing}..."
+		apk update >/dev/null 2>&1 || warn "apk update 失败，尝试直接安装"
+		# shellcheck disable=SC2086
+		apk add $missing || die "依赖安装失败：${missing}"
+	fi
+}
+
+install_via_opkg() {
+	ensure_deps_opkg
+	log "正在通过 opkg 安装三件套..."
+	# 注意：禁止使用 --force-reinstall，避免触发旧主题 postrm 重置主题配置
+	opkg install "$TMP_DIR/$PKG1" "$TMP_DIR/$PKG2" "$TMP_DIR/$PKG3" || \
+		die "opkg 安装失败，请查看上方报错信息"
+}
+
+install_via_apk_unpack() {
+	ensure_deps_apk
+	log "检测到 OpenWrt 25.12+ (apk) 环境，正在以通用兼容模式解包安装..."
+	mkdir -p /etc/maofan "$TMP_DIR/unpack"
+	had_cfg=0
+	[ -f /etc/config/maofan ] && had_cfg=1
+	[ "$had_cfg" -eq 1 ] && cp -p /etc/config/maofan "$TMP_DIR/maofan.cfg.bak"
+
+	: > "$TMP_DIR/manifest.new"
+	for pkgfile in "$PKG1" "$PKG2" "$PKG3"; do
+		pdir="$TMP_DIR/unpack/${pkgfile%.ipk}"
+		mkdir -p "$pdir"
+		tar -xzf "$TMP_DIR/$pkgfile" -C "$pdir" || die "解包 ${pkgfile} 失败"
+		[ -f "$pdir/data.tar.gz" ] || die "${pkgfile} 格式异常（缺少 data.tar.gz）"
+		tar -tzf "$pdir/data.tar.gz" | sed -n 's:^\./:/:p' | grep -v '/$' >> "$TMP_DIR/manifest.new" || true
+		tar -xzf "$pdir/data.tar.gz" -C / || die "释放 ${pkgfile} 文件失败"
+	done
+
+	if [ "$had_cfg" -eq 1 ]; then
+		mv -f "$TMP_DIR/maofan.cfg.bak" /etc/config/maofan
+	fi
+	sort -u "$TMP_DIR/manifest.new" > "$MANIFEST_FILE"
+
+	[ -x /etc/uci-defaults/30-luci-theme-maofan ] && /etc/uci-defaults/30-luci-theme-maofan || true
+	[ -x /etc/init.d/maofan-collector ] && /etc/init.d/maofan-collector enable >/dev/null 2>&1 || true
+	[ -x /etc/init.d/maofan-collector ] && /etc/init.d/maofan-collector restart >/dev/null 2>&1 || true
+}
+
+if [ "$PKG_MGR" = "opkg" ]; then
+	install_via_opkg
+else
+	install_via_apk_unpack
+fi
+
+# 清理 LuCI 缓存并重载 rpcd
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache
+[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1 || true
+
+# 默认启用 MaoFan 主题（保留老用户已有配置）
+if [ "$AUTO_ENABLE" -eq 1 ] && command -v uci >/dev/null 2>&1; then
+	uci set luci.themes.Maofan='/luci-static/maofan'
+	uci set luci.main.mediaurlbase='/luci-static/maofan'
+	uci commit luci
+	log "已自动启用 MaoFan 主题"
+fi
+
+# 提示可选组件 nlbwmon
+if ! command -v nlbw >/dev/null 2>&1; then
+	warn "当前未安装 nlbwmon，设备实时速率与今日/本月流量统计将不可用（可选执行：${PKG_MGR} install nlbwmon luci-app-nlbwmon）"
+fi
+
+lan_ip="$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1 || true)"
+log "=============================================="
+log "MaoFan ${PKG_VER} 安装完成！"
+if [ -n "$lan_ip" ]; then
+	log "请刷新或重新登录 LuCI：http://${lan_ip}/"
+else
+	log "请刷新或重新登录您的路由器 LuCI 管理后台"
+fi
+log "提示：首次升级若页面提示权限不足，退出重新登录即可生效。"
+log "=============================================="

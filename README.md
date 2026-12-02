@@ -1,52 +1,92 @@
 # MaoFan（猫点饭 OpenWrt 主题与家庭网络仪表盘）
 
-专为 **OpenWrt / ImmortalWrt 24.10+（ucode LuCI）** 打造的现代极简主题与家庭网络仪表盘。  
-设计目标：**克制、清晰、数据诚实、低闪存写入、移动端友好**，在不破坏原生菜单与系统配置的前提下，提供接近商业旗舰路由器的日常使用体验。
+专为 **OpenWrt / ImmortalWrt / iStoreOS（23.05 / 24.10 / 25.12+ ucode LuCI）** 打造的现代极简主题与家庭网络仪表盘。  
+设计目标：**克制、清晰、数据诚实、低闪存写入、全端自适应**，在不修改原有网络、防火墙、无线与加速配置的前提下，为 OpenWrt 带来接近商业旗舰路由器的日常管理体验。
 
 ---
 
-## 核心特性
+## 界面预览
 
-- **极简主题外壳（`luci-theme-maofan`）**
-  - 深浅双模式一键切换，全面统一 LuCI 原生二级页面（胶囊标签页、圆角卡片、无竖线表格、iOS 风格滑动开关、三级克制按钮体系与手机端响应式适配）。
-  - 全屏随机风景壁纸 + 居中毛玻璃登录页：支持本地壁纸目录 → 内存缓存必应每日 1080P 风景池 → 4 套内置零体积流体渐变兜底，断网秒开不白屏。
-  - 纯矢量字标与猫咪角标，自动读取固件发行版名称，也支持 UCI 自定义 `brand_title`。
+### 极简随机壁纸登录页（全屏必应 1080P 风景 + 居中毛玻璃卡片）
+![MaoFan 登录页](docs/images/login.jpg)
 
-- **家庭网络仪表盘（`luci-app-maofan`）**
-  - **顶部实时 KPI**：下载（暖橙）/ 上传（青蓝）实时速率、连接数进度条（点击打开**实时连接明细弹窗**，支持按终端筛选、协议/状态过滤与搜索）、**四级 STUN NAT 类型探测**（自动穿透本地 Fake-IP，支持公网直连 / NAT1~NAT4 彩色分级与一键跳转 `mao.fan/mynat`）。
-  - **流量趋势与上网信息**：支持 **15 分钟实时曲线 / 今日 24 小时 / 近 7 天** 原地切换；上网信息展示 PPPoE/DHCP 分色状态、WAN/公网 IPv4、默认网关、ICMP 网关延迟胶囊、独立 DNS 胶囊与 IPv6 状态。
-  - **客户端与终端详情抽屉**：精准区分 **在线 / 离线** 客户端（支持 30 天历史离线记录与今日/本月流量切换）；点击任意设备打开右侧详情抽屉，查看实时速率与近 7 天柱状图、Wi-Fi 4/5/6/7 物理协商与信号评分、自定义设备名称/图标，并支持**抽屉内原地分配/解绑静态 IP**（自动联动 `luci-app-device-gateway`，未安装时自动降级读写原生 `dhcp`）。
-  - **路由器硬件与物理接口**：CPU / 内存 / 存储 / CPU+Wi-Fi 双温度渐变健康条、流量加速 / BBR / FullCone 状态格、无线网络概览与底部全宽 RJ45 / SFP+ / USB 物理接口面板。
-  - **轻量更新提醒**：浏览器端每 24 小时静默检查一次最新版本（默认 `https://mao.fan/openwrt/theme/latest.json`，也兼容 GitHub Releases API），有更新时顶部亮起微胶囊提示，平时零打扰。
+### 家庭网络仪表盘（浅色模式）
+![MaoFan 仪表盘浅色模式](docs/images/dashboard-light.jpg)
 
-- **低开销后台采集（`maofan-data`）**
-  - 纯 `ucode` 实现的 `procd` 守护进程 `maofan-collector`，核心历史缓存驻留 `/tmp` 内存盘，每日统计按低频（6 小时 / 跨天 / 退出）原子落盘，保护路由器 Flash 寿命。
+### 家庭网络仪表盘（深色模式）
+![MaoFan 仪表盘深色模式](docs/images/dashboard-dark.jpg)
+
+### 终端详情抽屉 & 原地静态 IP 分配 / 手机端适配
+| 终端详情 & 静态 IP 原地分配（自动联动指定网关） | 手机端自适应布局 |
+| :---: | :---: |
+| <img src="docs/images/drawer-static-ip.jpg" alt="终端详情与静态IP分配" width="580"> | <img src="docs/images/mobile.jpg" alt="手机端适配" width="240"> |
 
 ---
 
-## 快速安装（OpenWrt / ImmortalWrt 24.10+）
+## 一键安装 / 升级（推荐）
 
-### 方式一：下载 Release 中的三个 `.ipk` 安装（推荐）
+在路由器 SSH 中直接执行**一行命令**即可自动检测最新版、校验 SHA256、补齐缺失依赖、安装三件套并启用 MaoFan 主题（已安装旧版时自动无痛升级，**保留原有配置**）：
+
+### 方式一：国内加速一行安装（推荐国内直连环境）
+
+```sh
+sh -c "$(curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/huladabang/luci-theme-maofan/main/install.sh || wget -qO- https://ghfast.top/https://raw.githubusercontent.com/huladabang/luci-theme-maofan/main/install.sh)"
+```
+
+### 方式二：GitHub 官方直连一行安装
+
+```sh
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/huladabang/luci-theme-maofan/main/install.sh || wget -qO- https://raw.githubusercontent.com/huladabang/luci-theme-maofan/main/install.sh)"
+```
+
+### 常用参数
+
+```sh
+# 仅安装/升级，不自动切换当前主题
+curl -fsSL https://raw.githubusercontent.com/huladabang/luci-theme-maofan/main/install.sh | sh -s -- --no-enable
+
+# 安装指定版本
+curl -fsSL https://raw.githubusercontent.com/huladabang/luci-theme-maofan/main/install.sh | sh -s -- --version 0.8.2
+
+# 指定自定义 GitHub 镜像前缀
+MIRROR="https://ghfast.top/" sh -c "$(curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/huladabang/luci-theme-maofan/main/install.sh)"
+
+# 一键安全卸载（自动切回 Argon / Bootstrap，不改动任何网络配置）
+curl -fsSL https://raw.githubusercontent.com/huladabang/luci-theme-maofan/main/install.sh | sh -s -- --uninstall
+```
+
+---
+
+## 系统兼容性
+
+| 固件 / 版本 | 包管理器 | 兼容状态 | 说明 |
+| --- | :---: | :---: | --- |
+| **OpenWrt 24.10** | `opkg` | 完全支持 | 推荐版本，原生 `opkg` 安装 |
+| **ImmortalWrt 24.10 / SNAPSHOT** | `opkg` | 完全支持 | 实机主力验证环境 |
+| **OpenWrt / ImmortalWrt 23.05** | `opkg` | 支持 | 需 ucode LuCI（23.05 默认已包含） |
+| **OpenWrt 25.12+ / Main** | `apk` | 兼容支持 | 一键脚本自动启用 `apk` 兼容安装与清单管理 |
+| **iStoreOS（基于 23.05 / 24.10）** | `opkg` | 支持 | 保留 iStore 侧栏入口与原生菜单 |
+| OpenWrt 21.02 / 22.03 / 旧版 Lua LEDE | `opkg` | 不支持 | 仅支持 ucode 模板引擎的现代 LuCI |
+
+> **可选推荐组件**：`nlbwmon`（用于展示每台设备的实时速率、今日/本月与近 7 天流量统计）。未安装时仪表盘其余全部功能均可正常工作并给出温和提示。
+
+---
+
+## 手动安装与源码编译
+
+### 手动下载 `.ipk` 安装
 
 从 [Releases](https://github.com/huladabang/luci-theme-maofan/releases) 下载最新版本的三个架构无关安装包并上传至路由器 `/tmp/`：
 
 ```sh
-opkg update
 opkg install /tmp/maofan-data_*.ipk /tmp/luci-app-maofan_*.ipk /tmp/luci-theme-maofan_*.ipk
-```
-
-启用 MaoFan 主题（或在 LuCI 界面 `系统 → 系统 → 语言和界面` 中选择 `Maofan`）：
-
-```sh
 uci set luci.main.mediaurlbase='/luci-static/maofan'
 uci commit luci
 ```
 
-> **依赖说明**：需要 `luci-base`、`ucode`（`fs` / `ubus` / `uci` / `socket` 模块）、`rpcd`、`ip-full`；推荐安装 `nlbwmon` 以启用每设备实时速率与今日/本月/7 天流量统计。
->
-> **升级提醒**：请直接执行 `opkg install` 升级，**不要**对 `luci-theme-maofan` 使用 `--force-reinstall`（否则触发卸装脚本会重置默认主题回 Bootstrap）。
+> **升级提醒**：请直接执行 `opkg install` 升级，**不要**对 `luci-theme-maofan` 使用 `--force-reinstall`（会触发卸装脚本将默认主题重置回 Bootstrap）。
 
-### 方式二：集成到源码编译
+### 集成到固件源码编译
 
 将本仓库 `packages/` 下的三个目录复制到 OpenWrt 源码树的 `package/maofan/`，在 `make menuconfig` 中勾选：
 
@@ -57,19 +97,33 @@ CONFIG_PACKAGE_luci-theme-maofan=y
 CONFIG_PACKAGE_nlbwmon=y
 ```
 
-### 本地打包 `.ipk`
+### 本地打包与测试
 
 ```sh
 python3 scripts/build-ipk.py
-```
-
-生成的三个 `.ipk` 位于 `dist/` 目录，可执行以下命令做自检：
-
-```sh
 python3 scripts/check-js.py
 node --test tests/core.test.mjs
 python3 tests/check_packages.py
 ```
+
+---
+
+## 核心特性一览
+
+- **极简主题外壳（`luci-theme-maofan`）**
+  - 深浅双模式一键切换，全面统一 LuCI 原生二级页面（胶囊标签页、圆角卡片、无竖线表格、iOS 风格滑动开关、三级克制按钮体系与移动端响应式堆叠）。
+  - 全屏随机壁纸 + 居中毛玻璃登录页：本地自定义目录 → 内存缓存官方必应每日 1080P 风景池 → 4 套内置零体积流体渐变兜底，断网秒开不白屏。
+  - 纯矢量字标与猫咪角标，自动读取系统发行版名称，也支持 UCI 自定义 `brand_title`。
+
+- **家庭网络仪表盘（`luci-app-maofan`）**
+  - **实时 KPI**：下载（暖橙）/ 上传（青蓝）实时速率、连接数进度条（点击打开**实时连接明细弹窗**，支持按设备聚合筛选、协议/状态过滤与搜索）、**四级 STUN NAT 类型探测**（穿透本地 Fake-IP，支持公网直连 / NAT1~NAT4 彩色分级与一键跳转 `mao.fan/mynat`）。
+  - **流量趋势与上网信息**：支持 **15 分钟实时曲线 / 今日 24 小时 / 近 7 天** 原地切换；上网信息展示 PPPoE/DHCP 分色状态、WAN/公网 IPv4、默认网关、ICMP 网关延迟胶囊、独立 DNS 胶囊与 IPv6 状态。
+  - **客户端与终端详情抽屉**：精准区分 **在线 / 离线** 客户端（支持 30 天历史离线记录与今日/本月流量切换）；点击任意设备打开右侧抽屉，查看实时速率与近 7 天柱状图、Wi-Fi 4/5/6/7 协商速率与信号评分、自定义设备名/图标，并支持**抽屉内原地分配/解绑静态 IP**（已安装 [luci-app-device-gateway](https://github.com/huladabang/luci-app-device-gateway) 时自动联动网关预设与自定义 DNS，未安装时自动读写原生 `dhcp`）。
+  - **路由器硬件与物理接口**：CPU / 内存 / 存储 / CPU+Wi-Fi 双温度渐变健康条、流量加速 / BBR / FullCone 状态格、无线网络概览与底部全宽 RJ45 / SFP+ / USB 物理接口面板。
+  - **轻量更新提醒**：浏览器端每 24 小时静默检查一次新版本（默认读取 `https://mao.fan/openwrt/theme/latest.json`，也兼容 GitHub Releases API），平时完全隐形。
+
+- **低开销后台采集（`maofan-data`）**
+  - 纯 `ucode` 编写的 `procd` 守护进程 `maofan-collector`，实时曲线与壁纸缓存全驻留 `/tmp` 内存盘，每日统计按低频（6 小时 / 跨天 / 退出）原子落盘，保护路由器 Flash 寿命。
 
 ---
 

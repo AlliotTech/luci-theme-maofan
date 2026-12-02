@@ -9,13 +9,19 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'dist'
 OUT.mkdir(exist_ok=True)
-VERSION = '0.8.1-r1'
+VERSION = '0.8.2-r1'
 BUILD_MTIME = int(time.time())
 
 DEPS = {
-	'maofan-data': 'ucode, ucode-mod-fs, ucode-mod-ubus, ucode-mod-uci, ucode-mod-socket, rpcd, ip-full',
+	'maofan-data': 'ucode, ucode-mod-fs, ucode-mod-ubus, ucode-mod-uci, ucode-mod-socket, rpcd',
 	'luci-app-maofan': 'luci-base, maofan-data',
 	'luci-theme-maofan': 'luci-base',
+}
+
+DESCRIPTIONS = {
+	'maofan-data': 'MaoFan OpenWrt telemetry collector, STUN NAT probe and static IP backend',
+	'luci-app-maofan': 'MaoFan OpenWrt modern home network dashboard for LuCI',
+	'luci-theme-maofan': 'MaoFan modern minimalist LuCI theme for OpenWrt 23.05 / 24.10 / 25.12+',
 }
 
 
@@ -74,7 +80,7 @@ for pkg, deps in DEPS.items():
 		f'Depends: {deps}\n'
 		f'Section: luci\n'
 		f'License: Apache-2.0\n'
-		f'Description: Maofan OpenWrt dashboard development preview\n'
+		f'Description: {DESCRIPTIONS.get(pkg, "MaoFan OpenWrt package")}\n'
 		f'Installed-Size: {sum(len(x[1]) for x in files)}\n'
 	)
 

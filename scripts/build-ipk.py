@@ -9,11 +9,11 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'dist'
 OUT.mkdir(exist_ok=True)
-VERSION = '0.8.2-r1'
+VERSION = '0.8.3-r1'
 BUILD_MTIME = int(time.time())
 
 DEPS = {
-	'maofan-data': 'ucode, ucode-mod-fs, ucode-mod-ubus, ucode-mod-uci, ucode-mod-socket, rpcd',
+	'maofan-data': 'ucode, ucode-mod-fs, ucode-mod-ubus, ucode-mod-uci, rpcd',
 	'luci-app-maofan': 'luci-base, maofan-data',
 	'luci-theme-maofan': 'luci-base',
 }

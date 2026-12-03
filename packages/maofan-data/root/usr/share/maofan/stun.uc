@@ -1,8 +1,12 @@
 'use strict';
 import * as fs from 'fs';
-import * as sock from 'socket';
 import { cursor } from 'uci';
 import { connect } from 'ubus';
+
+let sock = null;
+try {
+	sock = require('socket');
+} catch (e) {}
 
 const c = cursor();
 const host = c.get('maofan', 'main', 'stun_host') ?? 'stun6.gou.fan';
@@ -300,6 +304,8 @@ function request(s, dest, change, allowed, exclude_port) {
 }
 
 try {
+	if (!sock)
+		die('当前固件缺少 ucode-mod-socket，请点击「测 NAT ↗」在线检测');
 	if (!wan.up || !result.wan_ip)
 		die('WAN 没有可用 IPv4');
 	let resolved_ip = resolve_stun_ip(host, result.wan_ip, result.device, wan);

@@ -6,7 +6,7 @@
 set -eu
 
 REPO="huladabang/luci-theme-maofan"
-DEFAULT_VER="0.8.2"
+DEFAULT_VER="0.8.3"
 DEFAULT_REL="r1"
 META_URL="https://mao.fan/openwrt/theme/latest.json"
 API_URL="https://api.github.com/repos/${REPO}/releases/latest"
@@ -183,9 +183,9 @@ do_uninstall() {
 
 [ -n "$FETCH_TOOL" ] || die "未找到 curl / uclient-fetch / wget，无法下载安装包"
 
-# 检查 ucode LuCI 兼容性（OpenWrt / ImmortalWrt 23.05+）
-if [ ! -d /usr/share/ucode/luci/template ] && ! command -v ucode >/dev/null 2>&1; then
-	die "当前固件为旧版 Lua LuCI（未安装 ucode 模板引擎）。MaoFan 仅支持 OpenWrt / ImmortalWrt 23.05 / 24.10 / 25.12+。"
+# 严格检查 ucode LuCI 模板引擎（区分 OpenWrt 23.05+ 与旧版 21.02 / 22.03 Lua LuCI）
+if [ ! -d /usr/share/ucode/luci/template ]; then
+	die "当前固件使用的是旧版 Lua LuCI（未找到 /usr/share/ucode/luci/template），例如 OpenWrt 21.02 / 22.03 或部分原厂旧底座固件。MaoFan 仅支持基于 ucode LuCI 的 OpenWrt / ImmortalWrt 23.05 / 24.10 / 25.12+。"
 fi
 
 # 检查可用磁盘空间（至少保留 300 KB）
@@ -274,34 +274,58 @@ if command -v sha256sum >/dev/null 2>&1 && download_asset "SHA256SUMS.txt"; then
 		die "安装包 SHA256 校验失败，已中止安装"
 fi
 
-# 检查并补装必要依赖
+# 检查并补装必要依赖（ucode-mod-socket 作为可选依赖以兼容 OpenWrt 23.05）
 ensure_deps_opkg() {
 	missing=""
-	for dep in ucode ucode-mod-fs ucode-mod-ubus ucode-mod-uci ucode-mod-socket rpcd; do
+	for dep in ucode ucode-mod-fs ucode-mod-ubus ucode-mod-uci rpcd; do
 		if ! opkg status "$dep" 2>/dev/null | grep -q '^Status:.*installed'; then
 			missing="$missing $dep"
 		fi
 	done
+	need_sock=0
+	if ! opkg status ucode-mod-socket 2>/dev/null | grep -q '^Status:.*installed'; then
+		need_sock=1
+	fi
+	if [ -n "$missing" ] || [ "$need_sock" -eq 1 ]; then
+		opkg update >/dev/null 2>&1 || warn "opkg update 失败，尝试直接安装依赖"
+	fi
 	if [ -n "$missing" ]; then
-		log "正在安装缺失依赖：${missing}..."
-		opkg update >/dev/null 2>&1 || warn "opkg update 失败，尝试直接安装"
+		log "正在安装必要依赖：${missing}..."
 		# shellcheck disable=SC2086
-		opkg install $missing || die "依赖安装失败：${missing}"
+		opkg install $missing || die "必要依赖安装失败：${missing}"
+	fi
+	if [ "$need_sock" -eq 1 ]; then
+		log "尝试安装可选组件 ucode-mod-socket（用于本机 STUN NAT 检测）..."
+		if ! opkg install ucode-mod-socket >/dev/null 2>&1; then
+			warn "软件源未提供 ucode-mod-socket（OpenWrt 23.05 常见），已跳过；不影响核心功能，仍可点击首页「测 NAT ↗」在线检测"
+		fi
 	fi
 }
 
 ensure_deps_apk() {
 	missing=""
-	for dep in ucode ucode-mod-fs ucode-mod-ubus ucode-mod-uci ucode-mod-socket rpcd; do
+	for dep in ucode ucode-mod-fs ucode-mod-ubus ucode-mod-uci rpcd; do
 		if ! apk info -e "$dep" >/dev/null 2>&1; then
 			missing="$missing $dep"
 		fi
 	done
+	need_sock=0
+	if ! apk info -e ucode-mod-socket >/dev/null 2>&1; then
+		need_sock=1
+	fi
+	if [ -n "$missing" ] || [ "$need_sock" -eq 1 ]; then
+		apk update >/dev/null 2>&1 || warn "apk update 失败，尝试直接安装依赖"
+	fi
 	if [ -n "$missing" ]; then
-		log "正在通过 apk 安装缺失依赖：${missing}..."
-		apk update >/dev/null 2>&1 || warn "apk update 失败，尝试直接安装"
+		log "正在通过 apk 安装必要依赖：${missing}..."
 		# shellcheck disable=SC2086
-		apk add $missing || die "依赖安装失败：${missing}"
+		apk add $missing || die "必要依赖安装失败：${missing}"
+	fi
+	if [ "$need_sock" -eq 1 ]; then
+		log "尝试安装可选组件 ucode-mod-socket（用于本机 STUN NAT 检测）..."
+		if ! apk add ucode-mod-socket >/dev/null 2>&1; then
+			warn "软件源未提供 ucode-mod-socket，已跳过；不影响核心功能，仍可点击首页「测 NAT ↗」在线检测"
+		fi
 	fi
 }
 

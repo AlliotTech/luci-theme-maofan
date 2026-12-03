@@ -127,14 +127,18 @@ fetch_text() {
 	esac
 }
 
-# 检测包管理器：opkg (23.05 / 24.10) 或 apk (25.12+)
+# 检测包管理器：优先识别真实包库（兼容 OpenWrt 23.05/24.10 opkg、25.12+/SNAPSHOT apk 以及双包管理器共存固件）
 PKG_MGR=""
-if command -v opkg >/dev/null 2>&1; then
+if command -v apk >/dev/null 2>&1 && [ -s /lib/apk/db/installed ]; then
+	PKG_MGR="apk"
+elif command -v opkg >/dev/null 2>&1 && [ -s /usr/lib/opkg/status ]; then
 	PKG_MGR="opkg"
 elif command -v apk >/dev/null 2>&1; then
 	PKG_MGR="apk"
+elif command -v opkg >/dev/null 2>&1; then
+	PKG_MGR="opkg"
 else
-	die "未找到 opkg 或 apk 包管理器"
+	PKG_MGR="unpack"
 fi
 
 # 一键卸载
@@ -158,7 +162,7 @@ do_uninstall() {
 	[ -x /etc/init.d/maofan-collector ] && /etc/init.d/maofan-collector stop >/dev/null 2>&1 || true
 	[ -x /etc/init.d/maofan-collector ] && /etc/init.d/maofan-collector disable >/dev/null 2>&1 || true
 
-	if [ "$PKG_MGR" = "opkg" ]; then
+	if command -v opkg >/dev/null 2>&1; then
 		opkg remove luci-theme-maofan luci-app-maofan maofan-data >/dev/null 2>&1 || true
 	fi
 
@@ -274,90 +278,99 @@ if command -v sha256sum >/dev/null 2>&1 && download_asset "SHA256SUMS.txt"; then
 		die "安装包 SHA256 校验失败，已中止安装"
 fi
 
-# 检查并补装必要依赖（ucode-mod-socket 作为可选依赖以兼容 OpenWrt 23.05）
-ensure_deps_opkg() {
-	missing=""
-	for dep in ucode ucode-mod-fs ucode-mod-ubus ucode-mod-uci rpcd; do
-		if ! opkg status "$dep" 2>/dev/null | grep -q '^Status:.*installed'; then
-			missing="$missing $dep"
-		fi
-	done
-	need_sock=0
-	if ! opkg status ucode-mod-socket 2>/dev/null | grep -q '^Status:.*installed'; then
-		need_sock=1
+# 通过真实运行能力检测依赖（避免 SNAPSHOT / 精简固件包数据库不同步导致误判）
+MISSING_DEPS=""
+NEED_SOCKET=0
+check_runtime_deps() {
+	MISSING_DEPS=""
+	NEED_SOCKET=0
+	if ! command -v ucode >/dev/null 2>&1; then
+		MISSING_DEPS="ucode ucode-mod-fs ucode-mod-ubus ucode-mod-uci"
+		NEED_SOCKET=1
+	else
+		ucode -e "require('fs')" >/dev/null 2>&1 || MISSING_DEPS="$MISSING_DEPS ucode-mod-fs"
+		ucode -e "require('ubus')" >/dev/null 2>&1 || MISSING_DEPS="$MISSING_DEPS ucode-mod-ubus"
+		ucode -e "require('uci')" >/dev/null 2>&1 || MISSING_DEPS="$MISSING_DEPS ucode-mod-uci"
+		ucode -e "require('socket')" >/dev/null 2>&1 || NEED_SOCKET=1
 	fi
-	if [ -n "$missing" ] || [ "$need_sock" -eq 1 ]; then
-		opkg update >/dev/null 2>&1 || warn "opkg update 失败，尝试直接安装依赖"
+	if ! command -v rpcd >/dev/null 2>&1 && [ ! -x /sbin/rpcd ] && [ ! -x /etc/init.d/rpcd ]; then
+		MISSING_DEPS="$MISSING_DEPS rpcd"
 	fi
-	if [ -n "$missing" ]; then
-		log "正在安装必要依赖：${missing}..."
-		# shellcheck disable=SC2086
-		opkg install $missing || die "必要依赖安装失败：${missing}"
-	fi
-	if [ "$need_sock" -eq 1 ]; then
-		log "尝试安装可选组件 ucode-mod-socket（用于本机 STUN NAT 检测）..."
-		if ! opkg install ucode-mod-socket >/dev/null 2>&1; then
-			warn "软件源未提供 ucode-mod-socket（OpenWrt 23.05 常见），已跳过；不影响核心功能，仍可点击首页「测 NAT ↗」在线检测"
-		fi
-	fi
+	MISSING_DEPS="$(printf '%s' "$MISSING_DEPS" | sed 's/^ *//')"
 }
 
-ensure_deps_apk() {
-	missing=""
-	for dep in ucode ucode-mod-fs ucode-mod-ubus ucode-mod-uci rpcd; do
-		if ! apk info -e "$dep" >/dev/null 2>&1; then
-			missing="$missing $dep"
-		fi
-	done
-	need_sock=0
-	if ! apk info -e ucode-mod-socket >/dev/null 2>&1; then
-		need_sock=1
-	fi
-	if [ -n "$missing" ] || [ "$need_sock" -eq 1 ]; then
-		apk update >/dev/null 2>&1 || warn "apk update 失败，尝试直接安装依赖"
-	fi
-	if [ -n "$missing" ]; then
-		log "正在通过 apk 安装必要依赖：${missing}..."
-		# shellcheck disable=SC2086
-		apk add $missing || die "必要依赖安装失败：${missing}"
-	fi
-	if [ "$need_sock" -eq 1 ]; then
-		log "尝试安装可选组件 ucode-mod-socket（用于本机 STUN NAT 检测）..."
-		if ! apk add ucode-mod-socket >/dev/null 2>&1; then
-			warn "软件源未提供 ucode-mod-socket，已跳过；不影响核心功能，仍可点击首页「测 NAT ↗」在线检测"
-		fi
-	fi
+ensure_deps() {
+	check_runtime_deps
+	[ -z "$MISSING_DEPS" ] && [ "$NEED_SOCKET" -eq 0 ] && return 0
+
+	case "$PKG_MGR" in
+		opkg)
+			opkg update >/dev/null 2>&1 || warn "opkg update 失败，尝试直接安装依赖"
+			if [ -n "$MISSING_DEPS" ]; then
+				log "正在通过 opkg 安装缺失依赖：${MISSING_DEPS}..."
+				# shellcheck disable=SC2086
+				opkg install $MISSING_DEPS || die "必要依赖安装失败：${MISSING_DEPS}（请先检查软件源网络或手动安装）"
+			fi
+			if [ "$NEED_SOCKET" -eq 1 ]; then
+				log "尝试安装可选组件 ucode-mod-socket（用于本机 STUN NAT 检测）..."
+				if ! opkg install ucode-mod-socket >/dev/null 2>&1; then
+					warn "软件源未提供 ucode-mod-socket（OpenWrt 23.05 常见），已跳过；不影响核心功能，仍可点击首页「测 NAT ↗」在线检测"
+				fi
+			fi
+			;;
+		apk)
+			apk update >/dev/null 2>&1 || warn "apk update 失败，尝试直接安装依赖"
+			if [ -n "$MISSING_DEPS" ]; then
+				log "正在通过 apk 安装缺失依赖：${MISSING_DEPS}..."
+				# shellcheck disable=SC2086
+				apk add $MISSING_DEPS || die "必要依赖安装失败：${MISSING_DEPS}（请先检查软件源网络或手动安装）"
+			fi
+			if [ "$NEED_SOCKET" -eq 1 ]; then
+				log "尝试安装可选组件 ucode-mod-socket（用于本机 STUN NAT 检测）..."
+				if ! apk add ucode-mod-socket >/dev/null 2>&1; then
+					warn "软件源未提供 ucode-mod-socket，已跳过；不影响核心功能，仍可点击首页「测 NAT ↗」在线检测"
+				fi
+			fi
+			;;
+		*)
+			if [ -n "$MISSING_DEPS" ]; then
+				die "当前系统缺少必要运行组件：${MISSING_DEPS}，且未检测到可用包管理器"
+			fi
+			if [ "$NEED_SOCKET" -eq 1 ]; then
+				warn "当前固件未内置 ucode-mod-socket，已跳过本机 STUN 探测；仍可点击首页「测 NAT ↗」在线检测"
+			fi
+			;;
+	esac
 }
 
-install_via_opkg() {
-	ensure_deps_opkg
-	log "正在通过 opkg 安装三件套..."
-	# 注意：禁止使用 --force-reinstall，避免触发旧主题 postrm 重置主题配置
-	opkg install "$TMP_DIR/$PKG1" "$TMP_DIR/$PKG2" "$TMP_DIR/$PKG3" || \
-		die "opkg 安装失败，请查看上方报错信息"
-}
-
-install_via_apk_unpack() {
-	ensure_deps_apk
-	log "检测到 OpenWrt 25.12+ (apk) 环境，正在以通用兼容模式解包安装..."
+install_via_unpack() {
+	log "正在以通用兼容模式解包安装三件套（${PKG_MGR}）..."
 	mkdir -p /etc/maofan "$TMP_DIR/unpack"
 	had_cfg=0
 	[ -f /etc/config/maofan ] && had_cfg=1
 	[ "$had_cfg" -eq 1 ] && cp -p /etc/config/maofan "$TMP_DIR/maofan.cfg.bak"
 
-	: > "$TMP_DIR/manifest.new"
+	: > "$TMP_DIR/manifest.raw"
 	for pkgfile in "$PKG1" "$PKG2" "$PKG3"; do
 		pdir="$TMP_DIR/unpack/${pkgfile%.ipk}"
 		mkdir -p "$pdir"
 		tar -xzf "$TMP_DIR/$pkgfile" -C "$pdir" || die "解包 ${pkgfile} 失败"
 		[ -f "$pdir/data.tar.gz" ] || die "${pkgfile} 格式异常（缺少 data.tar.gz）"
-		tar -tzf "$pdir/data.tar.gz" | sed -n 's:^\./:/:p' | grep -v '/$' >> "$TMP_DIR/manifest.new" || true
+		tar -tzf "$pdir/data.tar.gz" | sed -n 's:^\./:/:p' >> "$TMP_DIR/manifest.raw" || true
 		tar -xzf "$pdir/data.tar.gz" -C / || die "释放 ${pkgfile} 文件失败"
 	done
 
 	if [ "$had_cfg" -eq 1 ]; then
 		mv -f "$TMP_DIR/maofan.cfg.bak" /etc/config/maofan
 	fi
+
+	: > "$TMP_DIR/manifest.new"
+	while IFS= read -r fpath; do
+		[ -n "$fpath" ] || continue
+		if [ -f "$fpath" ] || [ -L "$fpath" ]; then
+			printf '%s\n' "$fpath" >> "$TMP_DIR/manifest.new"
+		fi
+	done < "$TMP_DIR/manifest.raw"
 	sort -u "$TMP_DIR/manifest.new" > "$MANIFEST_FILE"
 
 	[ -x /etc/uci-defaults/30-luci-theme-maofan ] && /etc/uci-defaults/30-luci-theme-maofan || true
@@ -365,15 +378,35 @@ install_via_apk_unpack() {
 	[ -x /etc/init.d/maofan-collector ] && /etc/init.d/maofan-collector restart >/dev/null 2>&1 || true
 }
 
+install_via_opkg() {
+	log "正在通过 opkg 安装三件套..."
+	# 注意：禁止使用 --force-reinstall，避免触发旧主题 postrm 重置主题配置
+	if opkg install "$TMP_DIR/$PKG1" "$TMP_DIR/$PKG2" "$TMP_DIR/$PKG3"; then
+		return 0
+	fi
+	warn "opkg 标准安装失败（可能是 SNAPSHOT/定制固件包数据库与系统内置组件不一致），由于已验证运行环境完整，尝试 --nodeps 安装..."
+	if opkg install --nodeps "$TMP_DIR/$PKG1" "$TMP_DIR/$PKG2" "$TMP_DIR/$PKG3"; then
+		return 0
+	fi
+	warn "opkg --nodeps 仍失败，自动回退为通用兼容解包模式..."
+	install_via_unpack
+}
+
+ensure_deps
 if [ "$PKG_MGR" = "opkg" ]; then
 	install_via_opkg
 else
-	install_via_apk_unpack
+	install_via_unpack
 fi
 
-# 清理 LuCI 缓存并重载 rpcd
+# 清理 LuCI 缓存并重载 rpcd（若新注册的 ubus 接口未生效则自动 restart）
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache
-[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1 || true
+if [ -x /etc/init.d/rpcd ]; then
+	/etc/init.d/rpcd reload >/dev/null 2>&1 || true
+	if command -v ubus >/dev/null 2>&1 && ! ubus list maofan >/dev/null 2>&1; then
+		/etc/init.d/rpcd restart >/dev/null 2>&1 || true
+	fi
+fi
 
 # 默认启用 MaoFan 主题（保留老用户已有配置）
 if [ "$AUTO_ENABLE" -eq 1 ] && command -v uci >/dev/null 2>&1; then
@@ -385,7 +418,11 @@ fi
 
 # 提示可选组件 nlbwmon
 if ! command -v nlbw >/dev/null 2>&1; then
-	warn "当前未安装 nlbwmon，设备实时速率与今日/本月流量统计将不可用（可选执行：${PKG_MGR} install nlbwmon luci-app-nlbwmon）"
+	if [ "$PKG_MGR" = "apk" ]; then
+		warn "当前未安装 nlbwmon，设备实时速率与今日/本月流量统计将不可用（可选执行：apk add nlbwmon luci-app-nlbwmon）"
+	else
+		warn "当前未安装 nlbwmon，设备实时速率与今日/本月流量统计将不可用（可选执行：opkg install nlbwmon luci-app-nlbwmon）"
+	fi
 fi
 
 lan_ip="$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1 || true)"

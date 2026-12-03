@@ -3,6 +3,8 @@ import * as fs from 'fs';
 import { cursor } from 'uci';
 import { connect } from 'ubus';
 
+const STUN_BIN = '/usr/libexec/maofan-stun';
+
 let sock = null;
 let sock_err = null;
 try {
@@ -12,8 +14,8 @@ try {
 }
 
 const c = cursor();
-const host = c.get('maofan', 'main', 'stun_host') ?? 'stun6.gou.fan';
-const port = +(c.get('maofan', 'main', 'stun_port') ?? 3478);
+const host = trim(c.get('maofan', 'main', 'stun_host') ?? '') || 'stun6.gou.fan';
+const port = +(c.get('maofan', 'main', 'stun_port') ?? 3478) || 3478;
 let iface = c.get('maofan', 'main', 'wan') ?? 'wan';
 if (!match(iface, /^[A-Za-z0-9_]{1,32}$/))
 	iface = 'wan';
@@ -76,112 +78,19 @@ function is_public4(ip) {
 	return true;
 }
 
-function dns_skip_name(buf, offset) {
-	let len = length(buf);
-	let pos = offset;
-	let jumps = 0;
-	while (pos < len && jumps < 16) {
-		let b = ord(buf, pos);
-		if (b == 0)
-			return pos + 1;
-		if ((b & 0xc0) == 0xc0)
-			return pos + 2;
-		pos += 1 + b;
-		jumps++;
-	}
-	return -1;
-}
-
-function query_dns_a_direct(domain, dns_ip, wan_ip, wan_dev) {
-	let s = sock.create(sock.AF_INET, sock.SOCK_DGRAM, 0);
-	if (!s)
-		return null;
-	let resolved = null;
-	try {
-		if (!s.bind({ family: sock.AF_INET, address: wan_ip, port: 0 }))
-			die('bind');
-		if (wan_dev && !s.setopt(sock.SOL_SOCKET, sock.SO_BINDTODEVICE, wan_dev))
-			die('binddev');
-
-		let random = fs.open('/dev/urandom', 'r');
-		let txid = random ? random.read(2) : chr(0x4d, 0x46);
-		if (random)
-			random.close();
-
-		let qname = '';
-		for (let label in split(domain, '.')) {
-			if (!length(label) || length(label) > 63)
-				continue;
-			qname += chr(length(label)) + label;
-		}
-		qname += chr(0);
-
-		// Standard recursive A query (retry twice to resist single UDP packet loss)
-		let pkt = txid + chr(0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00) + qname + u16(1) + u16(1);
-		let dest = { family: sock.AF_INET, address: dns_ip, port: 53 };
-		let data = null;
-		for (let attempt = 0; attempt < 2; attempt++) {
-			s.send(pkt, 0, dest);
-			let ev = sock.poll(1200, s);
-			if (!ev || !length(ev) || !(ev[0][1] & sock.POLLIN))
-				continue;
-			let from = {};
-			let rx = s.recv(1500, 0, from);
-			if (!rx || length(rx) < 12 || substr(rx, 0, 2) != txid)
-				continue;
-			if (from.address != dns_ip || from.port != 53)
-				continue;
-			data = rx;
-			break;
-		}
-		if (!data)
-			die('timeout');
-
-		let qdcount = n16(data, 4);
-		let ancount = n16(data, 6);
-		let pos = 12;
-		for (let i = 0; i < qdcount; i++) {
-			pos = dns_skip_name(data, pos);
-			if (pos < 0 || pos + 4 > length(data))
-				die('q');
-			pos += 4;
-		}
-		for (let i = 0; i < ancount; i++) {
-			pos = dns_skip_name(data, pos);
-			if (pos < 0 || pos + 10 > length(data))
-				die('a');
-			let rtype = n16(data, pos);
-			let rclass = n16(data, pos + 2);
-			let rdlen = n16(data, pos + 8);
-			pos += 10;
-			if (pos + rdlen > length(data))
-				die('rd');
-			if (rtype == 1 && rclass == 1 && rdlen == 4) {
-				let ip = sprintf('%d.%d.%d.%d', ord(data, pos), ord(data, pos + 1), ord(data, pos + 2), ord(data, pos + 3));
-				if (is_public4(ip)) {
-					resolved = ip;
-					break;
-				}
-			}
-			pos += rdlen;
-		}
-	} catch (e) {}
-	s.close();
-	return resolved;
-}
-
+// Resolve STUN server domain via public DoH when upstream router hijacks port-53 DNS to Fake-IP.
 function query_doh_a(domain) {
 	if (!match(domain, /^[A-Za-z0-9.-]{1,253}$/))
 		return null;
-	let has_fetch = fs.access('/bin/uclient-fetch');
 	let has_curl = fs.access('/usr/bin/curl');
+	let has_fetch = fs.access('/bin/uclient-fetch');
 	if (!has_fetch && !has_curl)
 		return null;
 	for (let base in ['https://223.5.5.5/resolve?type=1&name=', 'https://1.12.12.12/resolve?type=1&name=']) {
 		let url = base + domain;
 		let cmd = has_curl
-			? ('/usr/bin/curl -fsS --max-time 3 "' + url + '" 2>/dev/null')
-			: ('/bin/uclient-fetch -qO- -T 3 "' + url + '" 2>/dev/null');
+			? ('/usr/bin/curl -4 -fsS --connect-timeout 2 --max-time 3 "' + url + '" 2>/dev/null')
+			: ('/bin/uclient-fetch -4 -qO- -T 3 "' + url + '" 2>/dev/null');
 		let p = fs.popen(cmd, 'r');
 		if (!p)
 			continue;
@@ -200,49 +109,152 @@ function query_doh_a(domain) {
 	return null;
 }
 
-function fetch_public_ipv4_http(wan_dev) {
-	let has_curl = fs.access('/usr/bin/curl');
-	let has_fetch = fs.access('/bin/uclient-fetch');
-	if (!has_curl && !has_fetch)
+function run_native_stun(target_host, target_port, wan_ip, wan_dev, wan_status, forced_ip) {
+	if (!match(target_host, /^[A-Za-z0-9.-]{1,253}$/))
 		return null;
-	let dev_flag = (has_curl && type(wan_dev) == 'string' && match(wan_dev, /^[A-Za-z0-9_.:-]{1,32}$/))
-		? (' --interface "' + wan_dev + '"')
-		: '';
-	let urls = [
-		'https://myip.ipip.net/s',
-		'http://ip.3322.net',
-		'http://myip.ipip.net/s',
-		'https://api-ipv4.ip.sb/ip',
-		'https://ipv4.icanhazip.com'
-	];
-	for (let url in urls) {
-		let cmds = [];
-		if (has_curl) {
-			if (length(dev_flag))
-				push(cmds, '/usr/bin/curl -4 -fsS --connect-timeout 2 --max-time 3' + dev_flag + ' "' + url + '" 2>/dev/null');
-			push(cmds, '/usr/bin/curl -4 -fsS --connect-timeout 2 --max-time 3 "' + url + '" 2>/dev/null');
-		} else {
-			push(cmds, '/bin/uclient-fetch -4 -qO- -T 3 "' + url + '" 2>/dev/null');
-		}
-		for (let cmd in cmds) {
-			let p = fs.popen(cmd, 'r');
-			if (!p)
-				continue;
-			let out = p.read(256) ?? '';
-			p.close();
-			let first_line = trim(split(trim(out), '\n')[0] ?? '');
-			if (is_public4(first_line))
-				return first_line;
+	let args = [STUN_BIN, '-h', target_host, '-p', '' + target_port];
+	if (is_ipv4_literal(wan_ip)) {
+		push(args, '-b');
+		push(args, wan_ip);
+	}
+	if (type(wan_dev) == 'string' && match(wan_dev, /^[A-Za-z0-9_.:-]{1,32}$/)) {
+		push(args, '-i');
+		push(args, wan_dev);
+	}
+	if (forced_ip && is_ipv4_literal(forced_ip)) {
+		push(args, '-a');
+		push(args, forced_ip);
+	} else {
+		let dcnt = 0;
+		for (let d in (wan_status?.['dns-server'] ?? [])) {
+			if (is_public4(d) && dcnt < 2) {
+				push(args, '-d');
+				push(args, d);
+				dcnt++;
+			}
 		}
 	}
-	return null;
+
+	let cmd = '';
+	for (let i = 0; i < length(args); i++) {
+		if (i > 0) cmd += ' ';
+		cmd += "'" + args[i] + "'";
+	}
+	let p = fs.popen(cmd + ' 2>/dev/null', 'r');
+	if (!p)
+		return null;
+	let out = p.read(8192) ?? '';
+	p.close();
+	if (!length(trim(out)))
+		return null;
+	try {
+		return json(out);
+	} catch (e) {
+		return null;
+	}
+}
+
+function probe_via_binary(target_host, target_port, wan_ip, wan_dev, wan_status) {
+	let r = run_native_stun(target_host, target_port, wan_ip, wan_dev, wan_status, null);
+	if (!r)
+		return null;
+	// If upstream router hijacks port-53 DNS to Fake-IP, resolve STUN host via DoH and retry
+	if (!r.ok && r.code == 'dns_failed' && !is_ipv4_literal(target_host)) {
+		let doh_ip = query_doh_a(target_host);
+		if (doh_ip) {
+			let r2 = run_native_stun(target_host, target_port, wan_ip, wan_dev, wan_status, doh_ip);
+			if (r2)
+				return r2;
+		}
+	}
+	return r;
+}
+
+// --- Pure ucode RFC 5780 fallback (used only when maofan-stun binary is absent and ucode-mod-socket works) ---
+
+function dns_skip_name(buf, offset) {
+	let len = length(buf);
+	let pos = offset;
+	let jumps = 0;
+	while (pos < len && jumps < 16) {
+		let b = ord(buf, pos);
+		if (b == 0) return pos + 1;
+		if ((b & 0xc0) == 0xc0) return pos + 2;
+		pos += 1 + b;
+		jumps++;
+	}
+	return -1;
+}
+
+function query_dns_a_direct(domain, dns_ip, wan_ip, wan_dev) {
+	let s = sock.create(sock.AF_INET, sock.SOCK_DGRAM, 0);
+	if (!s) return null;
+	let resolved = null;
+	try {
+		if (!s.bind({ family: sock.AF_INET, address: wan_ip, port: 0 })) die('bind');
+		if (wan_dev && !s.setopt(sock.SOL_SOCKET, sock.SO_BINDTODEVICE, wan_dev)) die('binddev');
+
+		let random = fs.open('/dev/urandom', 'r');
+		let txid = random ? random.read(2) : chr(0x4d, 0x46);
+		if (random) random.close();
+
+		let qname = '';
+		for (let label in split(domain, '.')) {
+			if (!length(label) || length(label) > 63) continue;
+			qname += chr(length(label)) + label;
+		}
+		qname += chr(0);
+
+		let pkt = txid + chr(0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00) + qname + u16(1) + u16(1);
+		let dest = { family: sock.AF_INET, address: dns_ip, port: 53 };
+		let data = null;
+		for (let attempt = 0; attempt < 2; attempt++) {
+			s.send(pkt, 0, dest);
+			let ev = sock.poll(1200, s);
+			if (!ev || !length(ev) || !(ev[0][1] & sock.POLLIN)) continue;
+			let from = {};
+			let rx = s.recv(1500, 0, from);
+			if (!rx || length(rx) < 12 || substr(rx, 0, 2) != txid) continue;
+			if (from.address != dns_ip || from.port != 53) continue;
+			data = rx;
+			break;
+		}
+		if (!data) die('timeout');
+
+		let qdcount = n16(data, 4);
+		let ancount = n16(data, 6);
+		let pos = 12;
+		for (let i = 0; i < qdcount; i++) {
+			pos = dns_skip_name(data, pos);
+			if (pos < 0 || pos + 4 > length(data)) die('q');
+			pos += 4;
+		}
+		for (let i = 0; i < ancount; i++) {
+			pos = dns_skip_name(data, pos);
+			if (pos < 0 || pos + 10 > length(data)) die('a');
+			let rtype = n16(data, pos);
+			let rclass = n16(data, pos + 2);
+			let rdlen = n16(data, pos + 8);
+			pos += 10;
+			if (pos + rdlen > length(data)) die('rd');
+			if (rtype == 1 && rclass == 1 && rdlen == 4) {
+				let ip = sprintf('%d.%d.%d.%d', ord(data, pos), ord(data, pos + 1), ord(data, pos + 2), ord(data, pos + 3));
+				if (is_public4(ip)) {
+					resolved = ip;
+					break;
+				}
+			}
+			pos += rdlen;
+		}
+	} catch (e) {}
+	s.close();
+	return resolved;
 }
 
 function resolve_stun_ip(domain, p_port, wan_ip, wan_dev, wan_status) {
 	if (is_ipv4_literal(domain))
 		return domain;
 
-	// First try system resolver; accept directly if it returns a real public IPv4.
 	let infos = sock.addrinfo(domain, p_port, { family: sock.AF_INET, socktype: sock.SOCK_DGRAM });
 	for (let info in (infos ?? [])) {
 		let ip = info?.addr?.address;
@@ -250,28 +262,21 @@ function resolve_stun_ip(domain, p_port, wan_ip, wan_dev, wan_status) {
 			return ip;
 	}
 
-	// System DNS returned Fake-IP (e.g. 198.18.x.x) or failed: try direct WAN UDP DNS first.
 	let candidates = [];
 	for (let d in (wan_status?.['dns-server'] ?? [])) {
-		if (is_public4(d))
-			push(candidates, d);
+		if (is_public4(d)) push(candidates, d);
 	}
-	for (let d in ['223.5.5.5', '119.29.29.29', '1.1.1.1']) {
-		if (!(d in candidates))
-			push(candidates, d);
+	for (let d in ['223.5.5.5', '119.29.29.29']) {
+		if (!(d in candidates)) push(candidates, d);
 	}
 	for (let dns_ip in candidates) {
 		let resolved = query_dns_a_direct(domain, dns_ip, wan_ip, wan_dev);
-		if (resolved)
-			return resolved;
+		if (resolved) return resolved;
 	}
 
-	// If local nftables redirects all port-53 DNS to a Fake-IP proxy, fall back to public DoH (port 443).
 	let doh_ip = query_doh_a(domain);
-	if (doh_ip)
-		return doh_ip;
+	if (doh_ip) return doh_ip;
 
-	// Never fall back to Fake-IP (198.18.0.0/15); only allow internal LAN STUN IP if user configured one
 	if (length(infos ?? []) && infos[0]?.addr?.address) {
 		let fallback_ip = infos[0].addr.address;
 		if (!match(fallback_ip, /^198\.(18|19)\./))
@@ -281,8 +286,7 @@ function resolve_stun_ip(domain, p_port, wan_ip, wan_dev, wan_status) {
 }
 
 function address(s, xor) {
-	if (length(s) != 8 || ord(s, 1) != 1)
-		return null;
+	if (length(s) != 8 || ord(s, 1) != 1) return null;
 	let p = n16(s, 2) ^ (xor ? 0x2112 : 0);
 	let a = [];
 	let key = [0x21, 0x12, 0xa4, 0x42];
@@ -295,28 +299,23 @@ function parse(data, id) {
 	if (length(data) < 20 || n16(data, 0) != 0x101 || substr(data, 4, 4) != chr(0x21) + chr(0x12) + chr(0xa4) + chr(0x42) || substr(data, 8, 12) != id)
 		return null;
 	let end = 20 + n16(data, 2);
-	if (end > length(data))
-		return null;
+	if (end > length(data)) return null;
 	let out = {};
 	for (let i = 20; i + 4 <= end;) {
 		let t = n16(data, i);
 		let n = n16(data, i + 2);
 		i += 4;
-		if (i + n > end)
-			return null;
+		if (i + n > end) return null;
 		let a = address(substr(data, i, n), t == 0x20);
-		if (t == 0x20)
-			out.mapped = a;
-		else if (t == 1 && !out.mapped)
-			out.mapped = a;
-		else if (t == 0x802c || t == 5)
-			out.other = a;
+		if (t == 0x20) out.mapped = a;
+		else if (t == 1 && !out.mapped) out.mapped = a;
+		else if (t == 0x802c || t == 5) out.other = a;
 		i += n + ((4 - n % 4) % 4);
 	}
 	return out.mapped ? out : null;
 }
 
-function request(s, dest, change, allowed, exclude_port) {
+function request(s, dest, change, match_mode, expect_addr) {
 	let random = fs.open('/dev/urandom', 'r');
 	let id = random.read(12);
 	random.close();
@@ -325,26 +324,36 @@ function request(s, dest, change, allowed, exclude_port) {
 	for (let attempt = 0; attempt < 2; attempt++) {
 		s.send(packet, 0, dest);
 		for (let k = 0; k < 4; k++) {
-			let ev = sock.poll(1200, s);
-			if (!ev || !length(ev) || !(ev[0][1] & sock.POLLIN))
-				break;
+			let ev = sock.poll(1500, s);
+			if (!ev || !length(ev) || !(ev[0][1] & sock.POLLIN)) break;
 			let from = {};
 			let data = s.recv(2048, 0, from);
-			if (!data || from.address != allowed.address)
-				continue;
-			if (allowed.port != null && from.port != allowed.port)
-				continue;
-			if (exclude_port != null && from.port == exclude_port)
-				continue;
+			if (!data) continue;
+			if (match_mode == 0 && (from.address != expect_addr.address || from.port != expect_addr.port)) continue;
+			if (match_mode == 1 && (from.address == expect_addr.address || from.port == expect_addr.port)) continue;
+			if (match_mode == 2 && (from.address != expect_addr.address || from.port == expect_addr.port)) continue;
 			let out = parse(data, id);
-			if (out)
-				return out;
+			if (out) return out;
 		}
 	}
 	return null;
 }
 
-function probe_one_stun(target_host, target_port, wan_ip, wan_dev, wan_status) {
+function create_bound_socket(wan_ip, wan_dev) {
+	let s = sock.create(sock.AF_INET, sock.SOCK_DGRAM, 0);
+	if (!s) die('无法创建 UDP 套接字');
+	if (!s.bind({ family: sock.AF_INET, address: wan_ip, port: 0 })) {
+		s.close();
+		die('无法绑定 WAN IPv4');
+	}
+	if (wan_dev && !s.setopt(sock.SOL_SOCKET, sock.SO_BINDTODEVICE, wan_dev)) {
+		s.close();
+		die('无法绑定 WAN 出口');
+	}
+	return s;
+}
+
+function probe_via_ucode(target_host, target_port, wan_ip, wan_dev, wan_status) {
 	let out = { server: target_host, port: target_port, type: 'unknown', note: null, error: null };
 	let resolved_ip = resolve_stun_ip(target_host, target_port, wan_ip, wan_dev, wan_status);
 	if (!resolved_ip) {
@@ -353,58 +362,56 @@ function probe_one_stun(target_host, target_port, wan_ip, wan_dev, wan_status) {
 	}
 	out.resolved_ip = resolved_ip;
 
-	let s = sock.create(sock.AF_INET, sock.SOCK_DGRAM, 0);
-	if (!s) {
-		out.error = '无法创建 UDP 套接字';
-		return out;
-	}
+	let s_a = null;
+	let s_b = null;
 	try {
-		if (!s.bind({ family: sock.AF_INET, address: wan_ip, port: 0 }))
-			die('无法绑定 WAN IPv4');
-		if (wan_dev && !s.setopt(sock.SOL_SOCKET, sock.SO_BINDTODEVICE, wan_dev))
-			die('无法绑定 WAN 出口');
-
+		// Socket A: Mapping Behavior Test (RFC 5780)
+		s_a = create_bound_socket(wan_ip, wan_dev);
 		let dest = { family: sock.AF_INET, address: resolved_ip, port: target_port };
-		let first = request(s, dest, 0, dest);
+		let first = request(s_a, dest, 0, 0, dest);
 		if (!first)
 			die('STUN 服务器无响应或返回不兼容');
 
 		out.public_ip = first.mapped.address;
 		out.public_port = first.mapped.port;
 
-		if (first.mapped.address == wan_ip && first.mapped.port == s.sockname().port) {
+		if (first.mapped.address == wan_ip && first.mapped.port == s_a.sockname().port) {
 			out.type = 'open';
 			out.note = '本次 UDP 探测未观察到地址或端口转换';
 		} else if (first.other && first.other.address != dest.address && first.other.port != dest.port) {
-			let second = request(s, first.other, 0, first.other);
-			if (second && (second.mapped.address != first.mapped.address || second.mapped.port != first.mapped.port)) {
+			let second = request(s_a, first.other, 0, 0, first.other);
+			s_a.close();
+			s_a = null;
+			if (!second) {
+				out.note = '已获取公网 IPv4；服务器备用地址无响应，无法完成 NAT 细分';
+			} else if (second.mapped.address != first.mapped.address || second.mapped.port != first.mapped.port) {
 				out.type = 'symmetric';
-				out.note = '不同目标的 UDP 映射不同';
-			} else if (second) {
-				let changed = request(s, dest, 6, first.other);
-				if (changed) {
+				out.note = 'NAT4（对称型）：访问不同目标的 UDP 公网映射不同';
+			} else {
+				// Socket B: Fresh UDP port for Filtering Test (never touched OTHER-ADDRESS)
+				s_b = create_bound_socket(wan_ip, wan_dev);
+				let b1 = request(s_b, dest, 0, 0, dest);
+				if (!b1)
+					die('过滤探测握手失败');
+				if (request(s_b, dest, 6, 1, dest)) {
 					out.type = 'full-cone';
 					out.note = 'NAT1（全锥形）：映射一致，允许任意外部主机主动回连';
+				} else if (request(s_b, dest, 2, 2, dest)) {
+					out.type = 'restricted';
+					out.note = 'NAT2（受限锥形）：映射一致，同 IP 换端口可回连';
 				} else {
-					let port_changed = request(s, dest, 2, { address: dest.address, port: null }, dest.port);
-					if (port_changed) {
-						out.type = 'restricted';
-						out.note = 'NAT2（受限锥形）：映射一致，同 IP 换端口可回连';
-					} else {
-						out.type = 'port-restricted';
-						out.note = 'NAT3（端口受限锥形）：映射一致，仅原 IP 与原端口可回连';
-					}
+					out.type = 'port-restricted';
+					out.note = 'NAT3（端口受限锥形）：映射一致，仅原 IP 与原端口可回连';
 				}
-			} else {
-				out.note = '已获取公网 IPv4；备用地址无响应，无法完成 NAT 行为细分';
 			}
 		} else {
-			out.note = '已获取公网 IPv4；服务器未提供完整 NAT 行为探测所需的替代地址';
+			out.note = '已获取公网 IPv4；服务器未返回完整探测所需的替代地址';
 		}
 	} catch (e) {
 		out.error = '' + e;
 	}
-	s.close();
+	if (s_a) s_a.close();
+	if (s_b) s_b.close();
 	return out;
 }
 
@@ -412,91 +419,74 @@ try {
 	if (!wan.up || !result.wan_ip)
 		die('WAN 没有可用 IPv4');
 
-	if (!sock) {
-		// Zero-dependency fallback when firmware lacks a compatible ucode-mod-socket
-		let pub = fetch_public_ipv4_http(result.device);
-		if (pub)
-			result.public_ip = pub;
-		if (is_public4(result.wan_ip) && (!pub || pub == result.wan_ip)) {
-			result.public_ip = result.wan_ip;
-			result.type = 'open';
-			result.method = 'wan-direct';
-			result.note = 'WAN 口已分配公网 IPv4（零依赖判定）';
-		} else {
-			result.type = 'client_probe';
-			result.method = 'http';
-			result.note = '固件无可用 ucode-mod-socket，将由浏览器 WebRTC 自动辅助探测 NAT';
-			if (sock_err)
-				result.socket_error = sock_err;
-		}
-	} else {
-		let candidates = [[host, port]];
-		let backups = [
-			['stun6.gou.fan', 3478],
-			['stun.miwifi.com', 3478],
-			['stun.hot-chilli.net', 3478],
-			['stun.qq.com', 3478],
-			['stun.stunprotocol.org', 3478]
-		];
-		for (let b in backups) {
-			let dup = false;
-			for (let ex in candidates) {
-				if (lc(ex[0]) == lc(b[0]) && ex[1] == b[1]) {
-					dup = true;
-					break;
-				}
-			}
-			if (!dup)
-				push(candidates, b);
-		}
+	let has_bin = fs.access(STUN_BIN, 'x');
+	if (!has_bin && !sock) {
+		if (sock_err)
+			result.socket_error = sock_err;
+		die('缺少 maofan-stun 工具或 ucode-mod-socket，请运行一键安装脚本升级或点击「测 NAT ↗」');
+	}
 
-		let partial = null;
-		let last_err = null;
-		let done = false;
-		for (let cand in candidates) {
-			let r = probe_one_stun(cand[0], cand[1], result.wan_ip, result.device, wan);
-			if (r.type != 'unknown') {
-				result.actual_server = r.server;
-				result.resolved_ip = r.resolved_ip;
-				result.public_ip = r.public_ip;
-				result.public_port = r.public_port;
-				result.type = r.type;
-				result.method = 'stun';
-				result.note = r.note;
-				done = true;
+	// Primary: user-configured / stun6.gou.fan:3478; single domestic backup: stun.miwifi.com:3478
+	let candidates = [[host, port]];
+	for (let b in [['stun6.gou.fan', 3478], ['stun.miwifi.com', 3478]]) {
+		let dup = false;
+		for (let ex in candidates) {
+			if (lc(ex[0]) == lc(b[0]) && ex[1] == b[1]) {
+				dup = true;
 				break;
 			}
-			if (r.public_ip && !partial)
-				partial = r;
-			if (r.error)
-				last_err = r.error;
 		}
-		if (!done) {
-			if (partial) {
-				result.actual_server = partial.server;
-				result.resolved_ip = partial.resolved_ip;
-				result.public_ip = partial.public_ip;
-				result.public_port = partial.public_port;
-				result.type = 'client_probe';
-				result.method = 'stun-partial';
-				result.note = partial.note ?? '已获取公网 IPv4，尝试由浏览器辅助判定 NAT 类型';
-			} else {
-				let pub = fetch_public_ipv4_http(result.device);
-				if (pub) {
-					result.public_ip = pub;
-					if (is_public4(result.wan_ip) && pub == result.wan_ip) {
-						result.type = 'open';
-						result.method = 'wan-direct';
-						result.note = 'WAN 口已分配公网 IPv4';
-					} else {
-						result.type = 'client_probe';
-						result.method = 'http';
-						result.note = 'STUN 暂不可达，已通过 HTTP 获取公网 IPv4 并尝试浏览器辅助探测';
-					}
-				} else {
-					die(last_err ?? 'STUN 服务器无响应或返回不兼容');
-				}
-			}
+		if (!dup)
+			push(candidates, b);
+	}
+
+	let partial = null;
+	let last_err = null;
+	let done = false;
+	for (let cand in candidates) {
+		let r = null;
+		let used_method = null;
+		if (has_bin) {
+			r = probe_via_binary(cand[0], cand[1], result.wan_ip, result.device, wan);
+			used_method = 'maofan-stun';
+		}
+		if (!r && sock) {
+			r = probe_via_ucode(cand[0], cand[1], result.wan_ip, result.device, wan);
+			used_method = 'ucode-stun';
+		}
+		if (!r) {
+			last_err = 'STUN 探测进程无输出';
+			continue;
+		}
+		if (r.type && r.type != 'unknown') {
+			result.actual_server = r.server ?? cand[0];
+			result.resolved_ip = r.resolved_ip;
+			result.public_ip = r.public_ip;
+			result.public_port = r.public_port;
+			result.type = r.type;
+			result.method = used_method;
+			result.note = r.note;
+			done = true;
+			break;
+		}
+		if (r.public_ip && !partial) {
+			partial = r;
+			partial.method = used_method;
+		}
+		if (r.error)
+			last_err = r.error;
+	}
+
+	if (!done) {
+		if (partial) {
+			result.actual_server = partial.server;
+			result.resolved_ip = partial.resolved_ip;
+			result.public_ip = partial.public_ip;
+			result.public_port = partial.public_port;
+			result.method = partial.method;
+			result.note = partial.note ?? '已获取公网 IPv4，但无法完成 NAT 类型细分';
+		} else {
+			die(last_err ?? 'STUN 服务器无响应或返回不兼容');
 		}
 	}
 } catch (e) {

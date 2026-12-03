@@ -6,7 +6,7 @@
 set -eu
 
 REPO="huladabang/luci-theme-maofan"
-DEFAULT_VER="0.8.4"
+DEFAULT_VER="0.8.5"
 DEFAULT_REL="r1"
 META_URL="https://mao.fan/openwrt/theme/latest.json"
 API_URL="https://api.github.com/repos/${REPO}/releases/latest"
@@ -177,7 +177,7 @@ do_uninstall() {
 		rm -f "$MANIFEST_FILE"
 	fi
 
-	rm -rf /tmp/maofan-history.json /tmp/maofan-history.json.new /tmp/maofan-wallpapers.json /tmp/luci-indexcache* /tmp/luci-modulecache
+	rm -rf /usr/libexec/maofan-stun /tmp/maofan-history.json /tmp/maofan-history.json.new /tmp/maofan-nat.json /tmp/maofan-wallpapers.json /tmp/luci-indexcache* /tmp/luci-modulecache
 	[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1 || true
 	log "卸载完成（已保留 /etc/config/maofan 及全部网络配置）。"
 	exit 0
@@ -266,32 +266,76 @@ PKG1="maofan-data_${PKG_VER}_all.ipk"
 PKG2="luci-app-maofan_${PKG_VER}_all.ipk"
 PKG3="luci-theme-maofan_${PKG_VER}_all.ipk"
 
+detect_stun_arch() {
+	m="$(uname -m 2>/dev/null || true)"
+	darch="$(sed -n "s/^DISTRIB_ARCH=['\"]*\\([^'\"]*\\)['\"]*/\\1/p" /etc/openwrt_release 2>/dev/null | head -n 1 || true)"
+	case "$m" in
+		aarch64|arm64) echo "linux-arm64" ;;
+		x86_64|amd64)  echo "linux-amd64" ;;
+		i386|i686)     echo "linux-386" ;;
+		armv7*|armv6*) echo "linux-armv7" ;;
+		riscv64)       echo "linux-riscv64" ;;
+		mips*)
+			case "$darch" in
+				mipsel*) echo "linux-mipsel" ;;
+				mips_*)  echo "linux-mips" ;;
+				*)
+					ei="$(dd if=/bin/sh bs=1 skip=5 count=1 2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \n' || true)"
+					if [ "$ei" = "01" ]; then echo "linux-mipsel"; else echo "linux-mips"; fi
+					;;
+			esac
+			;;
+		*) echo "" ;;
+	esac
+}
+
+STUN_ARCH="$(detect_stun_arch)"
+STUN_ASSET=""
+if [ -n "$STUN_ARCH" ]; then
+	STUN_ASSET="maofan-stun-${STUN_ARCH}"
+fi
+
 for f in "$PKG1" "$PKG2" "$PKG3"; do
 	log "正在下载 ${f}..."
 	download_asset "$f" || die "下载 ${f} 失败，请检查网络或尝试设置 MIRROR=https://ghfast.top/"
 done
 
-# 可选 SHA256 完整性校验
-if command -v sha256sum >/dev/null 2>&1 && download_asset "SHA256SUMS.txt"; then
-	log "正在校验安装包 SHA256..."
-	(cd "$TMP_DIR" && sha256sum -c SHA256SUMS.txt >/dev/null 2>&1) || \
-		die "安装包 SHA256 校验失败，已中止安装"
+STUN_DOWNLOADED=0
+if [ -n "$STUN_ASSET" ]; then
+	log "正在下载内置 STUN 探测工具 ${STUN_ASSET}（约 30 KB，零依赖）..."
+	if download_asset "$STUN_ASSET"; then
+		STUN_DOWNLOADED=1
+	else
+		warn "下载 ${STUN_ASSET} 失败，将回退使用系统 ucode-mod-socket（如有）"
+	fi
 fi
 
-# 通过真实运行能力检测依赖（避免 SNAPSHOT / 精简固件包数据库不同步导致误判）
+# 可选 SHA256 完整性校验（仅校验当前已下载的文件）
+if command -v sha256sum >/dev/null 2>&1 && download_asset "SHA256SUMS.txt"; then
+	log "正在校验安装包 SHA256..."
+	: > "$TMP_DIR/verify.sums"
+	for f in "$PKG1" "$PKG2" "$PKG3"; do
+		grep "  ${f}\$" "$TMP_DIR/SHA256SUMS.txt" >> "$TMP_DIR/verify.sums" || true
+	done
+	if [ "$STUN_DOWNLOADED" -eq 1 ]; then
+		grep "  ${STUN_ASSET}\$" "$TMP_DIR/SHA256SUMS.txt" >> "$TMP_DIR/verify.sums" || true
+	fi
+	if [ -s "$TMP_DIR/verify.sums" ]; then
+		(cd "$TMP_DIR" && sha256sum -c verify.sums >/dev/null 2>&1) || \
+			die "安装包 SHA256 校验失败，已中止安装"
+	fi
+fi
+
+# 通过真实运行能力检测核心依赖（仅需 LuCI 自带的 ucode + fs/ubus/uci + rpcd，零额外依赖）
 MISSING_DEPS=""
-NEED_SOCKET=0
 check_runtime_deps() {
 	MISSING_DEPS=""
-	NEED_SOCKET=0
 	if ! command -v ucode >/dev/null 2>&1; then
 		MISSING_DEPS="ucode ucode-mod-fs ucode-mod-ubus ucode-mod-uci"
-		NEED_SOCKET=1
 	else
 		ucode -e "require('fs')" >/dev/null 2>&1 || MISSING_DEPS="$MISSING_DEPS ucode-mod-fs"
 		ucode -e "require('ubus')" >/dev/null 2>&1 || MISSING_DEPS="$MISSING_DEPS ucode-mod-ubus"
 		ucode -e "require('uci')" >/dev/null 2>&1 || MISSING_DEPS="$MISSING_DEPS ucode-mod-uci"
-		ucode -e "require('socket')" >/dev/null 2>&1 || NEED_SOCKET=1
 	fi
 	if ! command -v rpcd >/dev/null 2>&1 && [ ! -x /sbin/rpcd ] && [ ! -x /etc/init.d/rpcd ]; then
 		MISSING_DEPS="$MISSING_DEPS rpcd"
@@ -299,81 +343,52 @@ check_runtime_deps() {
 	MISSING_DEPS="$(printf '%s' "$MISSING_DEPS" | sed 's/^ *//')"
 }
 
-is_snapshot_firmware() {
-	grep -qi 'SNAPSHOT' /etc/openwrt_release /etc/os-release 2>/dev/null
-}
-
 ensure_deps() {
 	check_runtime_deps
-	[ -z "$MISSING_DEPS" ] && [ "$NEED_SOCKET" -eq 0 ] && return 0
 
-	# 如果系统残留了版本/符号不兼容的 ucode-mod-socket（常见于 SNAPSHOT 跨日期安装），自动清理以免干扰
-	if [ "$NEED_SOCKET" -eq 1 ] && [ -f /usr/lib/ucode/socket.so ]; then
-		warn "检测到已安装的 ucode-mod-socket 与当前固件 libucode 版本不兼容，正在自动清理并改用内置零依赖 NAT 探测..."
+	# 如果系统残留了版本/符号不兼容的 ucode-mod-socket（常见于 SNAPSHOT 跨日期安装），自动清理
+	if [ -f /usr/lib/ucode/socket.so ] && ! ucode -e "require('socket')" >/dev/null 2>&1; then
+		warn "检测到不兼容的旧版 ucode-mod-socket 残包，正在自动清理..."
 		if [ "$PKG_MGR" = "apk" ]; then
 			apk del ucode-mod-socket >/dev/null 2>&1 || true
 		elif [ "$PKG_MGR" = "opkg" ]; then
 			opkg remove ucode-mod-socket >/dev/null 2>&1 || true
 		fi
-		NEED_SOCKET=0
 	fi
 
-	# SNAPSHOT 固件跳过在线拉取 ucode-mod-socket，避免跨日期 ABI 冲突；内置零依赖 NAT 探测开箱即用
-	if [ "$NEED_SOCKET" -eq 1 ] && is_snapshot_firmware; then
-		log "检测到 SNAPSHOT 固件，跳过在线拉取 ucode-mod-socket（避免跨版本符号冲突），已启用内置零依赖 NAT 探测"
-		NEED_SOCKET=0
-	fi
-
-	[ -z "$MISSING_DEPS" ] && [ "$NEED_SOCKET" -eq 0 ] && return 0
+	[ -z "$MISSING_DEPS" ] && return 0
 
 	case "$PKG_MGR" in
 		opkg)
 			opkg update >/dev/null 2>&1 || warn "opkg update 失败，尝试直接安装依赖"
-			if [ -n "$MISSING_DEPS" ]; then
-				log "正在通过 opkg 安装缺失依赖：${MISSING_DEPS}..."
-				# shellcheck disable=SC2086
-				opkg install $MISSING_DEPS || die "必要依赖安装失败：${MISSING_DEPS}（请先检查软件源网络或手动安装）"
-			fi
-			if [ "$NEED_SOCKET" -eq 1 ]; then
-				log "尝试安装可选组件 ucode-mod-socket（用于路由本机 STUN 细分 NAT）..."
-				if opkg install ucode-mod-socket >/dev/null 2>&1; then
-					if ! ucode -e "require('socket')" >/dev/null 2>&1; then
-						warn "ucode-mod-socket 与当前固件版本不兼容，已自动卸载回滚，将使用内置零依赖 NAT 探测"
-						opkg remove ucode-mod-socket >/dev/null 2>&1 || true
-					fi
-				else
-					log "软件源未提供 ucode-mod-socket，已自动切换为内置零依赖 NAT 探测"
-				fi
-			fi
+			log "正在通过 opkg 安装缺失核心依赖：${MISSING_DEPS}..."
+			# shellcheck disable=SC2086
+			opkg install $MISSING_DEPS || die "必要依赖安装失败：${MISSING_DEPS}（请先检查软件源网络或手动安装）"
 			;;
 		apk)
 			apk update >/dev/null 2>&1 || warn "apk update 失败，尝试直接安装依赖"
-			if [ -n "$MISSING_DEPS" ]; then
-				log "正在通过 apk 安装缺失依赖：${MISSING_DEPS}..."
-				# shellcheck disable=SC2086
-				apk add $MISSING_DEPS || die "必要依赖安装失败：${MISSING_DEPS}（请先检查软件源网络或手动安装）"
-			fi
-			if [ "$NEED_SOCKET" -eq 1 ]; then
-				log "尝试安装可选组件 ucode-mod-socket（用于路由本机 STUN 细分 NAT）..."
-				if apk add ucode-mod-socket >/dev/null 2>&1; then
-					if ! ucode -e "require('socket')" >/dev/null 2>&1; then
-						warn "ucode-mod-socket 与当前固件版本不兼容，已自动卸载回滚，将使用内置零依赖 NAT 探测"
-						apk del ucode-mod-socket >/dev/null 2>&1 || true
-					fi
-				else
-					log "软件源未提供 ucode-mod-socket，已自动切换为内置零依赖 NAT 探测"
-				fi
-			fi
+			log "正在通过 apk 安装缺失核心依赖：${MISSING_DEPS}..."
+			# shellcheck disable=SC2086
+			apk add $MISSING_DEPS || die "必要依赖安装失败：${MISSING_DEPS}（请先检查软件源网络或手动安装）"
 			;;
 		*)
-			if [ -n "$MISSING_DEPS" ]; then
-				die "当前系统缺少必要运行组件：${MISSING_DEPS}，且未检测到可用包管理器"
-			fi
-			if [ "$NEED_SOCKET" -eq 1 ]; then
-				log "当前固件未内置 ucode-mod-socket，已自动启用内置零依赖 NAT 探测"
-			fi
+			die "当前系统缺少必要运行组件：${MISSING_DEPS}，且未检测到可用包管理器"
 			;;
 	esac
+}
+
+install_stun_bin() {
+	[ "$STUN_DOWNLOADED" -eq 1 ] || return 0
+	chmod 0755 "$TMP_DIR/$STUN_ASSET" 2>/dev/null || return 0
+	if "$TMP_DIR/$STUN_ASSET" -V >/dev/null 2>&1; then
+		mkdir -p /usr/libexec
+		cp -f "$TMP_DIR/$STUN_ASSET" /usr/libexec/maofan-stun.new
+		chmod 0755 /usr/libexec/maofan-stun.new
+		mv -f /usr/libexec/maofan-stun.new /usr/libexec/maofan-stun
+		log "已安装内置零依赖 STUN 工具（/usr/libexec/maofan-stun，${STUN_ARCH}）"
+	else
+		warn "${STUN_ASSET} 与当前 CPU 架构不兼容，已跳过"
+	fi
 }
 
 install_via_unpack() {
@@ -431,6 +446,7 @@ if [ "$PKG_MGR" = "opkg" ]; then
 else
 	install_via_unpack
 fi
+install_stun_bin
 
 # 清理 LuCI 缓存并重载 rpcd（若新注册的 ubus 接口未生效则自动 restart）
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache

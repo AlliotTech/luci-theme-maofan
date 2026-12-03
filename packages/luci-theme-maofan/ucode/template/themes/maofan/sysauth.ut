@@ -69,12 +69,13 @@
 		<script>
 			(function() {
 				try {
-					if (localStorage.getItem('maofan-mode') === 'dark')
-						document.documentElement.setAttribute('data-darkmode', 'true');
+					var m = localStorage.getItem('maofan-mode') || 'auto';
+					var isDark = m === 'dark' || (m === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+					document.documentElement.setAttribute('data-darkmode', String(!!isDark));
 				} catch (e) {}
 			})();
 		</script>
-		<link rel="stylesheet" href="{{ media }}/login.css?v=0.8.5-1">
+		<link rel="stylesheet" href="{{ media }}/login.css?v=1.0.0-1">
 	</head>
 	<body class="mf-login-body" data-gradient="0">
 		<div class="mf-login-bg" aria-hidden="true">

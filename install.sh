@@ -6,7 +6,7 @@
 set -eu
 
 REPO="huladabang/luci-theme-maofan"
-DEFAULT_VER="0.8.5"
+DEFAULT_VER="1.0.0"
 DEFAULT_REL="r1"
 META_URL="https://mao.fan/openwrt/theme/latest.json"
 API_URL="https://api.github.com/repos/${REPO}/releases/latest"
@@ -35,7 +35,7 @@ MaoFan（猫点饭）OpenWrt 主题与仪表盘一键安装脚本
   sh install.sh [选项]
 
 选项:
-  --version <版本>   安装指定版本（例如 0.8.2，默认自动检测最新版）
+  --version <版本>   安装指定版本（例如 1.0.0，默认自动检测最新版）
   --mirror <前缀>    指定 GitHub 下载镜像前缀（例如 https://ghfast.top/）
   --no-enable        仅安装/升级，不自动切换当前 LuCI 主题
   --uninstall        卸载 MaoFan 三件套并恢复默认主题（不改动网络配置）
@@ -302,7 +302,7 @@ done
 
 STUN_DOWNLOADED=0
 if [ -n "$STUN_ASSET" ]; then
-	log "正在下载内置 STUN 探测工具 ${STUN_ASSET}（约 30 KB，零依赖）..."
+	log "正在下载内置 STUN 探测工具 ${STUN_ASSET}（约 60 KB，零依赖）..."
 	if download_asset "$STUN_ASSET"; then
 		STUN_DOWNLOADED=1
 	else
@@ -424,6 +424,9 @@ install_via_unpack() {
 	[ -x /etc/uci-defaults/30-luci-theme-maofan ] && /etc/uci-defaults/30-luci-theme-maofan || true
 	[ -x /etc/init.d/maofan-collector ] && /etc/init.d/maofan-collector enable >/dev/null 2>&1 || true
 	[ -x /etc/init.d/maofan-collector ] && /etc/init.d/maofan-collector restart >/dev/null 2>&1 || true
+	# 刷新包数据库时间戳以触发 LuCI 自动更新前端静态资源 ?v= 缓存后缀
+	[ -f /lib/apk/db/installed ] && touch /lib/apk/db/installed 2>/dev/null || true
+	[ -f /usr/lib/opkg/status ] && touch /usr/lib/opkg/status 2>/dev/null || true
 }
 
 install_via_opkg() {

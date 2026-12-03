@@ -2,7 +2,7 @@
 	'use strict';
 
 	// Clear stale LuCI sessionStorage menu cache when theme version changes
-	var THEME_VER = '0.8.5';
+	var THEME_VER = '1.0.0';
 	try {
 		if (localStorage.getItem('maofan-menu-ver') !== THEME_VER) {
 			sessionStorage.removeItem('luci-session-store');
@@ -12,40 +12,113 @@
 
 	var root = document.documentElement;
 	var modeWrap = document.getElementById('mf-theme-toggle');
+	var collapseBtn = document.getElementById('mf-sidebar-toggle');
 	var nav = document.getElementById('topmenu');
 	var mobile = document.getElementById('mf-menu-toggle');
+	var sysDarkQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 
-	function applyMode(dark) {
-		root.setAttribute('data-darkmode', String(dark));
+	function getSysDark() {
+		return !!(sysDarkQuery && sysDarkQuery.matches);
+	}
+
+	function normalizeMode(m) {
+		return (m === 'light' || m === 'dark') ? m : 'auto';
+	}
+
+	var curMode = 'auto';
+	try {
+		curMode = normalizeMode(localStorage.getItem('maofan-mode'));
+	} catch (e) {}
+
+	function applyMode(mode) {
+		curMode = normalizeMode(mode);
+		var isDark = curMode === 'dark' ? true : (curMode === 'light' ? false : getSysDark());
+		root.setAttribute('data-darkmode', String(isDark));
+		root.setAttribute('data-theme-mode', curMode);
 		if (!modeWrap)
 			return;
 		var lightBtn = modeWrap.querySelector('[data-mode="light"]');
 		var darkBtn = modeWrap.querySelector('[data-mode="dark"]');
 		if (lightBtn && darkBtn) {
-			lightBtn.classList.toggle('is-active', !dark);
-			darkBtn.classList.toggle('is-active', dark);
-			lightBtn.setAttribute('aria-pressed', String(!dark));
-			darkBtn.setAttribute('aria-pressed', String(dark));
+			lightBtn.classList.toggle('is-active', !isDark);
+			darkBtn.classList.toggle('is-active', isDark);
+			lightBtn.setAttribute('aria-pressed', String(!isDark));
+			darkBtn.setAttribute('aria-pressed', String(isDark));
+		}
+		var sysIsDark = getSysDark();
+		if (curMode === 'auto') {
+			modeWrap.title = (isDark ? '深色模式' : '浅色模式') + '（跟随系统）';
 		} else {
-			modeWrap.textContent = dark ? '☀ 浅色模式' : '☾ 深色模式';
+			modeWrap.title = (isDark ? '深色模式' : '浅色模式') + '（手动，点' + (sysIsDark ? '深色' : '浅色') + '恢复跟随系统）';
 		}
 	}
 
-	var dark = false;
+	applyMode(curMode);
+
+	if (sysDarkQuery) {
+		var onSysChange = function() {
+			if (curMode === 'auto')
+				applyMode('auto');
+		};
+		if (sysDarkQuery.addEventListener)
+			sysDarkQuery.addEventListener('change', onSysChange);
+		else if (sysDarkQuery.addListener)
+			sysDarkQuery.addListener(onSysChange);
+	}
+
+	function isCollapsed() {
+		return root.getAttribute('data-sidebar') === 'collapsed';
+	}
+
+	function applySidebar(collapsed) {
+		if (collapsed)
+			root.setAttribute('data-sidebar', 'collapsed');
+		else
+			root.removeAttribute('data-sidebar');
+		if (collapseBtn) {
+			collapseBtn.setAttribute('aria-expanded', String(!collapsed));
+			collapseBtn.title = collapsed ? '展开侧边栏' : '折叠侧边栏';
+			collapseBtn.setAttribute('aria-label', collapseBtn.title);
+		}
+	}
+
+	var initCollapsed = false;
 	try {
-		dark = localStorage.getItem('maofan-mode') === 'dark';
+		initCollapsed = localStorage.getItem('maofan-sidebar') === 'collapsed';
 	} catch (e) {}
-	applyMode(dark);
+	applySidebar(initCollapsed);
+
+	if (collapseBtn) {
+		collapseBtn.addEventListener('click', function() {
+			var next = !isCollapsed();
+			applySidebar(next);
+			try {
+				localStorage.setItem('maofan-sidebar', next ? 'collapsed' : 'expanded');
+			} catch (e) {}
+		});
+	}
 
 	if (modeWrap) {
 		modeWrap.addEventListener('click', function(ev) {
-			var btn = ev.target.closest('[data-mode]');
-			var nextDark = btn
-				? btn.getAttribute('data-mode') === 'dark'
-				: root.getAttribute('data-darkmode') !== 'true';
-			applyMode(nextDark);
+			var wantDark;
+			if (isCollapsed() && window.innerWidth > 800) {
+				wantDark = root.getAttribute('data-darkmode') !== 'true';
+			} else {
+				var btn = ev.target.closest('[data-mode]');
+				wantDark = btn
+					? btn.getAttribute('data-mode') === 'dark'
+					: root.getAttribute('data-darkmode') !== 'true';
+			}
+			// Smart auto-follow: choosing the opposite of system overrides manually;
+			// switching back to match the system automatically restores system-following.
+			var sysIsDark = getSysDark();
+			var nextMode = (wantDark === sysIsDark) ? 'auto' : (wantDark ? 'dark' : 'light');
+			applyMode(nextMode);
 			try {
-				localStorage.setItem('maofan-mode', nextDark ? 'dark' : 'light');
+				if (nextMode === 'auto')
+					localStorage.removeItem('maofan-mode');
+				else
+					localStorage.setItem('maofan-mode', nextMode);
 			} catch (e) {}
 		});
 	}
@@ -125,8 +198,11 @@
 			a.dataset.mfNav = '1';
 			var label = a.textContent.replace(/&darr;|↓/g, '').trim();
 			a.textContent = '';
-			if (li.parentElement === nav)
+			if (li.parentElement === nav) {
 				a.appendChild(createIcon(icons[identifyLabel(a, label)] || icons.generic));
+				if (label)
+					a.setAttribute('title', label);
+			}
 			var text = document.createElement('span');
 			text.className = 'mf-nav-label';
 			text.textContent = label;
@@ -152,7 +228,10 @@
 				a.setAttribute('aria-expanded', String(current));
 			} else {
 				try {
-					if (new URL(a.href).pathname === location.pathname) {
+					var targetPath = new URL(a.href).pathname.replace(/\/+$/, '');
+					var curPath = location.pathname.replace(/\/+$/, '');
+					var isHomeRoot = /\/dashboard$/.test(targetPath) && (curPath === '' || /\/cgi-bin\/luci(\/admin)?$/.test(curPath));
+					if (targetPath === curPath || isHomeRoot) {
 						li.classList.add('mf-current');
 						a.setAttribute('aria-current', 'page');
 					}
@@ -170,6 +249,21 @@
 			return;
 		event.preventDefault();
 		event.stopImmediatePropagation();
+		if (isCollapsed() && window.innerWidth > 800) {
+			applySidebar(false);
+			try { localStorage.setItem('maofan-sidebar', 'expanded'); } catch (e) {}
+			Array.from(li.parentElement.children).forEach(function(sibling) {
+				if (sibling !== li) {
+					sibling.classList.remove('mf-open');
+					var link = direct(sibling, 'A');
+					if (link && sibling.classList.contains('mf-branch'))
+						link.setAttribute('aria-expanded', 'false');
+				}
+			});
+			li.classList.add('mf-open');
+			a.setAttribute('aria-expanded', 'true');
+			return;
+		}
 		var open = !li.classList.contains('mf-open');
 		Array.from(li.parentElement.children).forEach(function(sibling) {
 			if (sibling !== li) {

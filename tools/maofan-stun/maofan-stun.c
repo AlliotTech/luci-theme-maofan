@@ -23,7 +23,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define MAOFAN_STUN_VER "0.8.5"
+#define MAOFAN_STUN_VER "1.0.0"
 #define STUN_MAGIC_COOKIE 0x2112A442u
 #define STUN_BINDING_REQ  0x0001u
 #define STUN_BINDING_RESP 0x0101u
@@ -552,7 +552,7 @@ int main(int argc, char **argv) {
 
 	if (r2.mapped.ip != r1.mapped.ip || r2.mapped.port != r1.mapped.port) {
 		print_result(1, host, port, ip1_str, pub_str, r1.mapped.port, "symmetric", "ok",
-		             "NAT4（对称型）：访问不同目标的 UDP 公网映射不同", NULL);
+		             "NAT4（对称形）：访问不同目标的 UDP 公网映射不同", NULL);
 		return 0;
 	}
 

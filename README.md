@@ -46,7 +46,7 @@ sh -c "$(curl -fsSL https://raw.githubusercontent.com/huladabang/luci-theme-maof
 curl -fsSL https://raw.githubusercontent.com/huladabang/luci-theme-maofan/main/install.sh | sh -s -- --no-enable
 
 # 安装指定版本
-curl -fsSL https://raw.githubusercontent.com/huladabang/luci-theme-maofan/main/install.sh | sh -s -- --version 0.8.5
+curl -fsSL https://raw.githubusercontent.com/huladabang/luci-theme-maofan/main/install.sh | sh -s -- --version 1.0.0
 
 # 指定自定义 GitHub 镜像前缀
 MIRROR="https://ghfast.top/" sh -c "$(curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/huladabang/luci-theme-maofan/main/install.sh)"
@@ -68,7 +68,7 @@ curl -fsSL https://raw.githubusercontent.com/huladabang/luci-theme-maofan/main/i
 | **iStoreOS（基于 23.05 / 24.10）** | `opkg` | 支持 | 保留 iStore 侧栏入口与原生菜单 |
 | OpenWrt 21.02 / 22.03 / 旧版 Lua LEDE | `opkg` | 不支持 | 仅支持 ucode 模板引擎的现代 LuCI |
 
-> **可选推荐组件**：`nlbwmon`（用于展示每台设备的实时速率、今日/本月与近 7 天流量统计）。未安装时仪表盘其余全部功能均可正常工作并给出温和提示。
+> **零额外依赖开箱即用**：整套安装体积不足 0.5 MB。内置约 60 KB 纯 C 静态 `maofan-stun` 工具（全架构零库依赖，摆脱 `ucode-mod-socket` 冲突）；未安装 `nlbwmon` 时自动启用内核 `nf_conntrack_acct` 统计单设备实时速率与今日/近 7 天流量（已安装 `nlbwmon` 时自动优先使用并支持月度统计）。
 
 ---
 
@@ -111,16 +111,16 @@ python3 tests/check_packages.py
 ## 核心特性一览
 
 - **极简主题外壳（`luci-theme-maofan`）**
-  - 深浅双模式一键切换，全面统一 LuCI 原生二级页面（胶囊标签页、圆角卡片、无竖线表格、iOS 风格滑动开关、三级克制按钮体系与移动端响应式堆叠）。
+  - **默认跟随系统深浅色** + 极简双按钮手动切换（切回与系统同侧自动恢复跟随系统）；支持**桌面 68px 极简图标栏折叠**，全面统一 LuCI 原生二级页面（胶囊标签页、圆角卡片、无竖线表格、iOS 风格滑动开关与移动端响应式堆叠）。
   - 全屏随机壁纸 + 居中毛玻璃登录页：本地自定义目录 → 内存缓存官方必应每日 1080P 风景池 → 4 套内置零体积流体渐变兜底，断网秒开不白屏。
   - 纯矢量字标与猫咪角标，自动读取系统发行版名称，也支持 UCI 自定义 `brand_title`。
 
 - **家庭网络仪表盘（`luci-app-maofan`）**
-  - **实时 KPI**：下载（暖橙）/ 上传（青蓝）实时速率、连接数进度条（点击打开**实时连接明细弹窗**，支持按设备聚合筛选、协议/状态过滤与搜索）、**四级 STUN NAT 类型探测**（穿透本地 Fake-IP，支持公网直连 / NAT1~NAT4 彩色分级与一键跳转 `mao.fan/mynat`）。
-  - **流量趋势与上网信息**：支持 **15 分钟实时曲线 / 今日 24 小时 / 近 7 天** 原地切换；上网信息展示 PPPoE/DHCP 分色状态、WAN/公网 IPv4、默认网关、ICMP 网关延迟胶囊、独立 DNS 胶囊与 IPv6 状态。
-  - **客户端与终端详情抽屉**：精准区分 **在线 / 离线** 客户端（支持 30 天历史离线记录与今日/本月流量切换）；点击任意设备打开右侧抽屉，查看实时速率与近 7 天柱状图、Wi-Fi 4/5/6/7 协商速率与信号评分、自定义设备名/图标，并支持**抽屉内原地分配/解绑静态 IP**（已安装 [luci-app-device-gateway](https://github.com/huladabang/luci-app-device-gateway) 时自动联动网关预设与自定义 DNS，未安装时自动读写原生 `dhcp`）。
-  - **路由器硬件与物理接口**：CPU / 内存 / 存储 / CPU+Wi-Fi 双温度渐变健康条、流量加速 / BBR / FullCone 状态格、无线网络概览与底部全宽 RJ45 / SFP+ / USB 物理接口面板。
-  - **轻量更新提醒**：浏览器端每 24 小时静默检查一次新版本（默认读取 `https://mao.fan/openwrt/theme/latest.json`，也兼容 GitHub Releases API），平时完全隐形。
+  - **实时 KPI**：下载（暖橙）/ 上传（青蓝）实时速率、连接数进度条（点击打开**实时连接明细弹窗**，支持按设备聚合筛选、协议/状态过滤与搜索）、**RFC 5780 双 Socket 精准 STUN NAT 探测**（内置极简纯 C 静态 `maofan-stun`，支持穿透 Fake-IP、公网直连 / NAT1~NAT4 彩色分级与一键跳转 `mao.fan/mynat`）。
+  - **流量趋势与上网信息**：支持 **15 分钟实时曲线 / 今日 24 小时 / 近 7 天** 原地切换；上网信息展示 PPPoE/DHCP 分色状态、WAN/公网 IPv4、默认网关、ICMP 网关延迟胶囊、独立 DNS 胶囊与 **WAN 公网 IPv6 地址/PD 前缀（点击一键复制）**。
+  - **客户端与终端详情抽屉**：精准区分 **在线 / 离线** 客户端（有 `nlbwmon` 用 `nlbwmon`，无 `nlbwmon` 自动切换内核 `conntrack` 零依赖统计）；点击任意设备打开右侧抽屉，查看实时速率与近 7 天柱状图、Wi-Fi 4/5/6/7 协商速率与信号评分、自定义设备名/图标，并支持**抽屉内原地分配/解绑静态 IP**（已安装 [luci-app-device-gateway](https://github.com/huladabang/luci-app-device-gateway) 时自动联动网关预设与自定义 DNS，未安装时自动读写原生 `dhcp`）。
+  - **路由器硬件与物理接口**：CPU / 内存 / 存储 / CPU+Wi-Fi 双温度渐变健康条、流量加速 / BBR / FullCone 状态格、无线网络概览与底部全宽 RJ45 / SFP+ / USB 物理接口面板（支持 DSA、swconfig、`br-lan` 自定义改口与多网口软路由）。
+  - **轻量更新提醒**：浏览器端每 24 小时静默检查一次新版本（默认读取 `https://mao.fan/openwrt/theme/latest.json`，也兼容 GitHub Releases API），弹窗一键复制升级命令（兼容 HTTP 内网环境），平时完全隐形。
 
 - **低开销后台采集（`maofan-data`）**
   - 纯 `ucode` 编写的 `procd` 守护进程 `maofan-collector`，实时曲线与壁纸缓存全驻留 `/tmp` 内存盘，每日统计按低频（6 小时 / 跨天 / 退出）原子落盘，保护路由器 Flash 寿命。

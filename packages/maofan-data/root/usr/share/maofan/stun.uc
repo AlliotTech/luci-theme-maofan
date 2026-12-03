@@ -386,7 +386,7 @@ function probe_via_ucode(target_host, target_port, wan_ip, wan_dev, wan_status) 
 				out.note = '已获取公网 IPv4；服务器备用地址无响应，无法完成 NAT 细分';
 			} else if (second.mapped.address != first.mapped.address || second.mapped.port != first.mapped.port) {
 				out.type = 'symmetric';
-				out.note = 'NAT4（对称型）：访问不同目标的 UDP 公网映射不同';
+				out.note = 'NAT4（对称形）：访问不同目标的 UDP 公网映射不同';
 			} else {
 				// Socket B: Fresh UDP port for Filtering Test (never touched OTHER-ADDRESS)
 				s_b = create_bound_socket(wan_ip, wan_dev);

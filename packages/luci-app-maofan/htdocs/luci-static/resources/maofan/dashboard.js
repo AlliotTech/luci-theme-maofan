@@ -3,7 +3,7 @@
 'require maofan.core as core';
 'require maofan.overlays as overlays';
 
-var VERSION = '0.8.5';
+var VERSION = '1.0.0';
 var SVG_NS = 'http://www.w3.org/2000/svg';
 var DEFAULT_VISIBLE_DEVICES = 6;
 
@@ -734,7 +734,7 @@ function mount(root, api) {
 
 	var css = document.createElement('link');
 	css.rel = 'stylesheet';
-	css.href = (typeof L !== 'undefined' ? L.resource() : '/resources') + '/maofan/dashboard.css?v=0.8.1-1';
+	css.href = (typeof L !== 'undefined' ? L.resource() : '/resources') + '/maofan/dashboard.css?v=' + VERSION + '-1';
 	document.head.appendChild(css);
 	root.classList.add('mf-dashboard');
 
@@ -806,6 +806,58 @@ function mount(root, api) {
 		};
 	}
 
+	function copyText(text) {
+		var str = String(text || '');
+		if (!str)
+			return Promise.resolve(false);
+		function fallbackCopy() {
+			try {
+				var ta = document.createElement('textarea');
+				ta.value = str;
+				ta.setAttribute('readonly', '');
+				ta.style.position = 'fixed';
+				ta.style.top = '0';
+				ta.style.left = '-9999px';
+				ta.style.fontSize = '16px';
+				ta.style.opacity = '0';
+				document.body.appendChild(ta);
+				ta.focus({ preventScroll: true });
+				ta.select();
+				ta.setSelectionRange(0, str.length);
+				var ok = false;
+				try {
+					ok = document.execCommand('copy');
+				} catch (e) {
+					ok = false;
+				}
+				document.body.removeChild(ta);
+				return ok;
+			} catch (e) {
+				return false;
+			}
+		}
+		if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+			return navigator.clipboard.writeText(str).then(function() {
+				return true;
+			}).catch(function() {
+				return fallbackCopy();
+			});
+		}
+		return Promise.resolve(fallbackCopy());
+	}
+
+	function selectElementText(node) {
+		try {
+			var range = document.createRange();
+			range.selectNodeContents(node);
+			var sel = window.getSelection();
+			if (sel) {
+				sel.removeAllRanges();
+				sel.addRange(range);
+			}
+		} catch (e) {}
+	}
+
 	function createUpdateModal() {
 		var openState = false;
 		var backdrop = el('div', 'mf-overlay-backdrop mf-modal-backdrop');
@@ -874,11 +926,15 @@ function mount(root, api) {
 			var txt = cmdCode.textContent || '';
 			if (!txt)
 				return;
-			if (navigator.clipboard && navigator.clipboard.writeText) {
-				navigator.clipboard.writeText(txt).catch(function() {});
-			}
-			setText(copyCmdBtn, '已复制');
-			setTimeout(function() { setText(copyCmdBtn, '复制'); }, 1500);
+			copyText(txt).then(function(ok) {
+				if (ok) {
+					setText(copyCmdBtn, '已复制 ✓');
+				} else {
+					selectElementText(cmdCode);
+					setText(copyCmdBtn, '请手动复制');
+				}
+				setTimeout(function() { setText(copyCmdBtn, '复制'); }, 1800);
+			});
 		};
 
 		ignoreBtn.onclick = function() {
@@ -1210,7 +1266,11 @@ function mount(root, api) {
 			row: add(el('div', 'mf-row'), [el('span', 'mf-row-label', 'DNS 服务器'), dnsValEl]),
 			valEl: dnsValEl
 		};
-		var ipv6Row = makeInfoRow('IPv6');
+		var ipv6ValEl = el('div', 'mf-ipv6-val');
+		var ipv6Row = {
+			row: add(el('div', 'mf-row mf-row-ipv6'), [el('span', 'mf-row-label', 'IPv6'), ipv6ValEl]),
+			valEl: ipv6ValEl
+		};
 		var internetRows = add(el('div', 'mf-internet-rows'), [
 			wanIpRow.row,
 			pubIpRow.row,
@@ -1883,13 +1943,13 @@ function mount(root, api) {
 		ui.connFill.className = 'mf-bar-fill ' + (cPct >= 85 ? 'mf-bar-danger' : (cPct >= 65 ? 'mf-bar-warn' : 'mf-bar-down'));
 		setText(ui.connPct, cPct < 1 && cPct > 0 ? cPct.toFixed(1) + '%' : Math.round(cPct) + '%');
 
-		// KPI: NAT badge (open / NAT1 = green, NAT2 = blue, NAT3 = yellow, NAT4 = red)
+		// KPI: NAT badge (unified Chinese labels, no hover tooltip)
 		var natMap = {
 			open: { text: '公网直连', cls: 'ok' },
 			'full-cone': { text: 'NAT1 · 全锥形', cls: 'ok' },
 			restricted: { text: 'NAT2 · 受限锥形', cls: 'info' },
 			'port-restricted': { text: 'NAT3 · 端口受限', cls: 'warn' },
-			symmetric: { text: 'NAT4 · 对称型', cls: 'danger' },
+			symmetric: { text: 'NAT4 · 对称形', cls: 'danger' },
 			unknown: { text: '无法完整判定', cls: 'muted' }
 		};
 		var natInfo;
@@ -1902,7 +1962,8 @@ function mount(root, api) {
 		else
 			natInfo = natMap[(s.nat || {}).type] || { text: '尚未检测', cls: 'muted' };
 
-		ui.natBadge.className = 'mf-badge ' + natInfo.cls;
+		var longNatBadge = natInfo.text.length >= 16;
+		ui.natBadge.className = 'mf-badge ' + natInfo.cls + (longNatBadge ? ' is-compact' : '');
 		setText(ui.natBadge, natInfo.text);
 		var natNote = 'stun6.gou.fan';
 		if (s.nat && s.nat.time) {
@@ -1913,9 +1974,7 @@ function mount(root, api) {
 		setText(ui.natNote, natNote);
 		ui.natBtn.disabled = !!s.nat_running;
 		ui.natBtn.classList.toggle('is-spinning', !!s.nat_running);
-		var natSrv = s.nat && (s.nat.actual_server || s.nat.server);
-		var natTip = (s.nat && (s.nat.error || s.nat.note)) || '使用配置中的 STUN 服务器检测 IPv4 NAT';
-		ui.natCard.title = natSrv ? (natTip + '（' + natSrv + '）') : natTip;
+		ui.natCard.removeAttribute('title');
 
 		renderTrafficChart();
 
@@ -1955,9 +2014,52 @@ function mount(root, api) {
 				ui.dnsEl.replaceChildren(el('span', 'mf-row-val is-muted', '—'));
 			}
 		}
-		var hasV6 = !!(s.wan && s.wan.ipv6);
-		setText(ui.ipv6El, hasV6 ? '已分配前缀／地址' : '未获取地址');
-		ui.ipv6El.className = 'mf-row-val ' + (hasV6 ? 'is-ok' : 'is-muted');
+		var v6Addr = (s.wan && s.wan.ipv6_addr) || null;
+		var v6Prefix = (s.wan && s.wan.ipv6_prefix) || null;
+		var v6Primary = v6Addr || v6Prefix || (s.wan && s.wan.ipv6) || null;
+		var v6Key = (v6Primary || '') + '|' + (v6Prefix || '');
+		if (ui.ipv6El.dataset.v6Key !== v6Key) {
+			ui.ipv6El.dataset.v6Key = v6Key;
+			if (v6Primary) {
+				var addrBtn = el('button', 'mf-ipv6-addr', v6Primary);
+				addrBtn.type = 'button';
+				addrBtn.title = '点击复制 IPv6 地址';
+				addrBtn.onclick = function() {
+					copyText(v6Primary).then(function(ok) {
+						if (!ok) return;
+						var orig = v6Primary;
+						addrBtn.classList.add('is-copied');
+						setText(addrBtn, '已复制 ✓');
+						setTimeout(function() {
+							addrBtn.classList.remove('is-copied');
+							setText(addrBtn, orig);
+						}, 1400);
+					});
+				};
+				var nodes = [addrBtn];
+				if (v6Prefix && v6Prefix !== v6Primary) {
+					var prefBtn = el('button', 'mf-ipv6-prefix', 'PD ' + v6Prefix);
+					prefBtn.type = 'button';
+					prefBtn.title = '点击复制 IPv6 PD 前缀';
+					prefBtn.onclick = function() {
+						copyText(v6Prefix).then(function(ok) {
+							if (!ok) return;
+							var origP = 'PD ' + v6Prefix;
+							prefBtn.classList.add('is-copied');
+							setText(prefBtn, '已复制前缀 ✓');
+							setTimeout(function() {
+								prefBtn.classList.remove('is-copied');
+								setText(prefBtn, origP);
+							}, 1400);
+						});
+					};
+					nodes.push(prefBtn);
+				}
+				ui.ipv6El.replaceChildren.apply(ui.ipv6El, nodes);
+			} else {
+				ui.ipv6El.replaceChildren(el('span', 'mf-row-val is-muted', '未获取地址'));
+			}
+		}
 
 		var status = core.ipStatus(s.wan, s.nat, s.time);
 		ui.pubIpEl.title = status.text;

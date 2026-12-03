@@ -564,7 +564,27 @@ function read_switch_links(swname) {
 	return links;
 }
 
-function collect_ports(wan_status) {
+function is_physical_wired_dev(name, switch_cpu_devs) {
+	if (type(name) != 'string' || !length(name) || switch_cpu_devs[name])
+		return false;
+	if (index(name, '.') >= 0 || index(name, ':') >= 0 || !match(name, /^[A-Za-z0-9_-]{1,32}$/))
+		return false;
+	if (match(lc(name), /^(lo|br-|veth|docker|tun|tap|wg|tailscale|utun|sit|gre|ip6tnl|pppoe|ifb|dummy|mihomo|clash|sing)/))
+		return false;
+	if (match(lc(name), /^(wlan|phy[0-9]|ra[0-9]|rai[0-9]|rax[0-9]|apcli|wds|wl[0-9]|ath[0-9]|wifi|mesh)/))
+		return false;
+	let base = '/sys/class/net/' + name;
+	if (!fs.access(base + '/carrier'))
+		return false;
+	if (fs.access(base + '/wireless') || fs.access(base + '/phy80211'))
+		return false;
+	let ntype = num(base + '/type');
+	if (ntype != null && ntype != 1)
+		return false;
+	return true;
+}
+
+function collect_ports(wan_status, lan_status) {
 	let ports = [];
 	let seen = {};
 	let board_cfg = parse(fs.readfile('/etc/board.json'));
@@ -591,39 +611,70 @@ function collect_ports(wan_status) {
 		}
 	}
 
-	// 1. WAN port
+	// 1. WAN port (strip VLAN suffix like eth0.2 -> eth0 for physical link check)
 	let wan_dev = wan_status?.device ?? board_cfg?.network?.wan?.device;
-	if (type(wan_dev) == 'string' && fs.access('/sys/class/net/' + wan_dev + '/carrier')) {
+	if (type(wan_dev) == 'string' && index(wan_dev, '.') >= 0)
+		wan_dev = split(wan_dev, '.')[0];
+	if (type(wan_dev) == 'string' && fs.access('/sys/class/net/' + wan_dev + '/carrier') && !switch_cpu_devs[wan_dev]) {
 		push(ports, read_netdev_port(wan_dev, 'WAN', 'wan', 'rj45'));
 		seen[wan_dev] = true;
 	}
 
-	// 2. DSA / standalone LAN ports (from board.json + sysfs lan*)
+	// 2. DSA / bridge / standalone LAN ports (board.json + active br-lan/brif + UCI br-lan + sysfs lan*)
 	let dsa_lans = [];
-	for (let p in (board_cfg?.network?.lan?.ports ?? [])) {
-		if (type(p) == 'string' && !seen[p] && !switch_cpu_devs[p] && fs.access('/sys/class/net/' + p + '/carrier')) {
-			push(dsa_lans, p);
-			seen[p] = true;
+	let add_lan_port = (name) => {
+		if (type(name) != 'string' || seen[name])
+			return;
+		if (!is_physical_wired_dev(name, switch_cpu_devs))
+			return;
+		push(dsa_lans, name);
+		seen[name] = true;
+	};
+
+	for (let p in (board_cfg?.network?.lan?.ports ?? []))
+		add_lan_port(p);
+
+	let lan_dev = lan_status?.l3_device ?? lan_status?.device ?? 'br-lan';
+	if (type(lan_dev) == 'string' && match(lan_dev, /^[A-Za-z0-9_-]{1,32}$/)) {
+		if (fs.access('/sys/class/net/' + lan_dev + '/brif')) {
+			for (let p in (fs.glob('/sys/class/net/' + lan_dev + '/brif/*') ?? []))
+				add_lan_port(split(p, '/')[6]);
+		} else {
+			add_lan_port(lan_dev);
 		}
+		cfg.foreach('network', 'device', (s) => {
+			if (s.name != lan_dev)
+				return;
+			let plist = type(s.ports) == 'array' ? s.ports : (type(s.ports) == 'string' ? split(trim(s.ports), /\s+/) : []);
+			for (let p in plist)
+				add_lan_port(p);
+		});
 	}
+
 	for (let path in fs.glob('/sys/class/net/*/carrier') ?? []) {
 		let name = split(path, '/')[4];
-		if (match(name, /^lan[0-9]+$/) && !seen[name] && !switch_cpu_devs[name]) {
-			push(dsa_lans, name);
-			seen[name] = true;
-		}
+		if (match(name, /^lan[0-9]+$/))
+			add_lan_port(name);
 	}
+
 	sort(dsa_lans, (a, b) => {
 		let na = match(a, /^lan(\d+)$/), nb = match(b, /^lan(\d+)$/);
 		if (na && nb)
 			return +na[1] - +nb[1];
+		if (na && !nb)
+			return -1;
+		if (!na && nb)
+			return 1;
+		let ea = match(a, /^eth(\d+)$/), eb = match(b, /^eth(\d+)$/);
+		if (ea && eb)
+			return +ea[1] - +eb[1];
 		return a < b ? -1 : (a > b ? 1 : 0);
 	});
 
 	let max_lan_num = 0;
 	for (let devname in dsa_lans) {
 		let m = match(devname, /^lan(\d+)$/);
-		let label = m ? ('LAN' + m[1]) : uc(devname);
+		let label = m ? ('LAN' + m[1]) : ('LAN (' + devname + ')');
 		if (m && +m[1] > max_lan_num)
 			max_lan_num = +m[1];
 		push(ports, read_netdev_port(devname, label, 'lan', 'rj45'));
@@ -663,7 +714,7 @@ function collect_ports(wan_status) {
 	return ports;
 }
 
-let ports = collect_ports(wan);
+let ports = collect_ports(wan, lan);
 
 function collect_usb_ports() {
 	let hubs = [];
@@ -983,6 +1034,29 @@ if (!accounting_available && (
 	}
 }
 
+function pick_ipv6_entry(list, with_mask) {
+	if (type(list) != 'array')
+		return null;
+	for (let item in list) {
+		let addr = item?.address;
+		if (type(addr) != 'string' || !length(addr))
+			continue;
+		let la = lc(addr);
+		// Only accept global unicast IPv6 (2000::/3); exclude fe80:: link-local and fc00::/7 ULA
+		if (!match(la, /^[23][0-9a-f]{3}:/))
+			continue;
+		return (with_mask && item.mask != null) ? (addr + '/' + item.mask) : addr;
+	}
+	return null;
+}
+
+let wan_ipv6_addr = pick_ipv6_entry(wan6['ipv6-address'], false) ??
+	pick_ipv6_entry(wan['ipv6-address'], false);
+let wan_ipv6_prefix = pick_ipv6_entry(wan6['ipv6-prefix'], true) ??
+	pick_ipv6_entry(wan['ipv6-prefix'], true) ??
+	pick_ipv6_entry(wan6['ipv6-prefix-assignment'], true);
+let wan_ipv6_any = wan_ipv6_addr ?? wan_ipv6_prefix;
+
 let response = {
 	time: now,
 	uptime: info.uptime,
@@ -999,10 +1073,9 @@ let response = {
 		gateway: wan_gateway,
 		gateway_latency_ms: (cache_valid && cache.gateway_latency_ip == wan_gateway) ? cache.gateway_latency_ms : null,
 		dns: wan_dns,
-		ipv6: wan6['ipv6-address']?.[0]?.address ??
-			wan6['ipv6-prefix']?.[0]?.address ??
-			wan['ipv6-address']?.[0]?.address ??
-			wan['ipv6-prefix']?.[0]?.address
+		ipv6: wan_ipv6_any,
+		ipv6_addr: wan_ipv6_addr,
+		ipv6_prefix: wan_ipv6_prefix
 	},
 	counters,
 	latest_rate: cache_valid ? cache.wan_latest : null,

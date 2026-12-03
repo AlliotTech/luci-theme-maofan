@@ -13,8 +13,11 @@
 ### 家庭网络仪表盘（浅色模式）
 ![MaoFan 仪表盘浅色模式](docs/images/dashboard-light.jpg)
 
-### 家庭网络仪表盘（深色模式）
-![MaoFan 仪表盘深色模式](docs/images/dashboard-dark.jpg)
+### 家庭网络仪表盘（深色模式 + 桌面 68px 折叠图标栏）
+![MaoFan 仪表盘深色模式与折叠侧边栏](docs/images/dashboard-dark.jpg)
+
+### 实时连接数明细弹窗（按终端聚合、协议与状态筛选）
+![MaoFan 实时连接监控](docs/images/connections-modal.jpg)
 
 ### 终端详情抽屉 & 原地静态 IP 分配 / 手机端适配
 | 终端详情 & 静态 IP 原地分配（自动联动指定网关） | 手机端自适应布局 |

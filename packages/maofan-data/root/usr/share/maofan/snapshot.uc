@@ -963,6 +963,26 @@ if (cache_valid && type(cache.devices) == 'object') {
 	}
 }
 
+let accounting_available = usage != null;
+let accounting_source = accounting_available ? 'nlbwmon' : 'none';
+if (!accounting_available && (
+	(cache_valid && cache.accounting_source == 'conntrack') ||
+	(fs.access('/proc/net/nf_conntrack') && trim(fs.readfile('/proc/sys/net/netfilter/nf_conntrack_acct') ?? '') == '1')
+)) {
+	accounting_available = true;
+	accounting_source = 'conntrack';
+	nlbw_period = '近 7 天';
+	for (let mac, series in daily_by_mac) {
+		let rx7 = 0, tx7 = 0;
+		for (let pt in series) {
+			rx7 += (+pt[0] || 0);
+			tx7 += (+pt[1] || 0);
+		}
+		if (rx7 > 0 || tx7 > 0)
+			totals[mac] = { rx: rx7, tx: tx7 };
+	}
+}
+
 let response = {
 	time: now,
 	uptime: info.uptime,
@@ -1013,8 +1033,8 @@ let response = {
 		current_hour: current_hour
 	},
 	accounting: {
-		available: usage != null,
-		source: 'nlbwmon',
+		available: accounting_available,
+		source: accounting_source,
 		period: nlbw_period,
 		interval: cache_valid ? (cache.device_interval ?? 30) : 30,
 		updated: cache_valid ? cache.device_updated : null,

@@ -4,9 +4,12 @@ import { cursor } from 'uci';
 import { connect } from 'ubus';
 
 let sock = null;
+let sock_err = null;
 try {
 	sock = require('socket');
-} catch (e) {}
+} catch (e) {
+	sock_err = '' + e;
+}
 
 const c = cursor();
 const host = c.get('maofan', 'main', 'stun_host') ?? 'stun6.gou.fan';
@@ -197,12 +200,50 @@ function query_doh_a(domain) {
 	return null;
 }
 
-function resolve_stun_ip(domain, wan_ip, wan_dev, wan_status) {
+function fetch_public_ipv4_http(wan_dev) {
+	let has_curl = fs.access('/usr/bin/curl');
+	let has_fetch = fs.access('/bin/uclient-fetch');
+	if (!has_curl && !has_fetch)
+		return null;
+	let dev_flag = (has_curl && type(wan_dev) == 'string' && match(wan_dev, /^[A-Za-z0-9_.:-]{1,32}$/))
+		? (' --interface "' + wan_dev + '"')
+		: '';
+	let urls = [
+		'https://myip.ipip.net/s',
+		'http://ip.3322.net',
+		'http://myip.ipip.net/s',
+		'https://api-ipv4.ip.sb/ip',
+		'https://ipv4.icanhazip.com'
+	];
+	for (let url in urls) {
+		let cmds = [];
+		if (has_curl) {
+			if (length(dev_flag))
+				push(cmds, '/usr/bin/curl -4 -fsS --connect-timeout 2 --max-time 3' + dev_flag + ' "' + url + '" 2>/dev/null');
+			push(cmds, '/usr/bin/curl -4 -fsS --connect-timeout 2 --max-time 3 "' + url + '" 2>/dev/null');
+		} else {
+			push(cmds, '/bin/uclient-fetch -4 -qO- -T 3 "' + url + '" 2>/dev/null');
+		}
+		for (let cmd in cmds) {
+			let p = fs.popen(cmd, 'r');
+			if (!p)
+				continue;
+			let out = p.read(256) ?? '';
+			p.close();
+			let first_line = trim(split(trim(out), '\n')[0] ?? '');
+			if (is_public4(first_line))
+				return first_line;
+		}
+	}
+	return null;
+}
+
+function resolve_stun_ip(domain, p_port, wan_ip, wan_dev, wan_status) {
 	if (is_ipv4_literal(domain))
 		return domain;
 
 	// First try system resolver; accept directly if it returns a real public IPv4.
-	let infos = sock.addrinfo(domain, port, { family: sock.AF_INET, socktype: sock.SOCK_DGRAM });
+	let infos = sock.addrinfo(domain, p_port, { family: sock.AF_INET, socktype: sock.SOCK_DGRAM });
 	for (let info in (infos ?? [])) {
 		let ip = info?.addr?.address;
 		if (ip && is_public4(ip))
@@ -303,60 +344,161 @@ function request(s, dest, change, allowed, exclude_port) {
 	return null;
 }
 
-try {
-	if (!sock)
-		die('当前固件缺少 ucode-mod-socket，请点击「测 NAT ↗」在线检测');
-	if (!wan.up || !result.wan_ip)
-		die('WAN 没有可用 IPv4');
-	let resolved_ip = resolve_stun_ip(host, result.wan_ip, result.device, wan);
-	if (!resolved_ip)
-		die('服务器没有可用 IPv4 解析，无法检测 IPv4 NAT');
-	result.resolved_ip = resolved_ip;
+function probe_one_stun(target_host, target_port, wan_ip, wan_dev, wan_status) {
+	let out = { server: target_host, port: target_port, type: 'unknown', note: null, error: null };
+	let resolved_ip = resolve_stun_ip(target_host, target_port, wan_ip, wan_dev, wan_status);
+	if (!resolved_ip) {
+		out.error = 'STUN 服务器 ' + target_host + ' 无可用 IPv4 解析';
+		return out;
+	}
+	out.resolved_ip = resolved_ip;
 
 	let s = sock.create(sock.AF_INET, sock.SOCK_DGRAM, 0);
-	if (!s)
-		die('无法创建 UDP 套接字');
-	if (!s.bind({ family: sock.AF_INET, address: result.wan_ip, port: 0 }))
-		die('无法绑定 WAN IPv4');
-	if (result.device && !s.setopt(sock.SOL_SOCKET, sock.SO_BINDTODEVICE, result.device))
-		die('无法绑定 WAN 出口');
+	if (!s) {
+		out.error = '无法创建 UDP 套接字';
+		return out;
+	}
+	try {
+		if (!s.bind({ family: sock.AF_INET, address: wan_ip, port: 0 }))
+			die('无法绑定 WAN IPv4');
+		if (wan_dev && !s.setopt(sock.SOL_SOCKET, sock.SO_BINDTODEVICE, wan_dev))
+			die('无法绑定 WAN 出口');
 
-	let dest = { family: sock.AF_INET, address: resolved_ip, port };
-	let first = request(s, dest, 0, dest);
-	if (!first)
-		die('STUN 服务器无响应或返回不兼容');
+		let dest = { family: sock.AF_INET, address: resolved_ip, port: target_port };
+		let first = request(s, dest, 0, dest);
+		if (!first)
+			die('STUN 服务器无响应或返回不兼容');
 
-	result.public_ip = first.mapped.address;
-	result.public_port = first.mapped.port;
+		out.public_ip = first.mapped.address;
+		out.public_port = first.mapped.port;
 
-	if (first.mapped.address == result.wan_ip && first.mapped.port == s.sockname().port) {
-		result.type = 'open';
-		result.note = '本次 UDP 探测未观察到地址或端口转换';
-	} else if (first.other && first.other.address != dest.address && first.other.port != dest.port) {
-		let second = request(s, first.other, 0, first.other);
-		if (second && (second.mapped.address != first.mapped.address || second.mapped.port != first.mapped.port)) {
-			result.type = 'symmetric';
-			result.note = '不同目标的 UDP 映射不同';
-		} else if (second) {
-			let changed = request(s, dest, 6, first.other);
-			if (changed) {
-				result.type = 'full-cone';
-				result.note = 'NAT1（全锥形）：映射一致，允许任意外部主机主动回连';
-			} else {
-				let port_changed = request(s, dest, 2, { address: dest.address, port: null }, dest.port);
-				if (port_changed) {
-					result.type = 'restricted';
-					result.note = 'NAT2（受限锥形）：映射一致，同 IP 换端口可回连';
+		if (first.mapped.address == wan_ip && first.mapped.port == s.sockname().port) {
+			out.type = 'open';
+			out.note = '本次 UDP 探测未观察到地址或端口转换';
+		} else if (first.other && first.other.address != dest.address && first.other.port != dest.port) {
+			let second = request(s, first.other, 0, first.other);
+			if (second && (second.mapped.address != first.mapped.address || second.mapped.port != first.mapped.port)) {
+				out.type = 'symmetric';
+				out.note = '不同目标的 UDP 映射不同';
+			} else if (second) {
+				let changed = request(s, dest, 6, first.other);
+				if (changed) {
+					out.type = 'full-cone';
+					out.note = 'NAT1（全锥形）：映射一致，允许任意外部主机主动回连';
 				} else {
-					result.type = 'port-restricted';
-					result.note = 'NAT3（端口受限锥形）：映射一致，仅原 IP 与原端口可回连';
+					let port_changed = request(s, dest, 2, { address: dest.address, port: null }, dest.port);
+					if (port_changed) {
+						out.type = 'restricted';
+						out.note = 'NAT2（受限锥形）：映射一致，同 IP 换端口可回连';
+					} else {
+						out.type = 'port-restricted';
+						out.note = 'NAT3（端口受限锥形）：映射一致，仅原 IP 与原端口可回连';
+					}
+				}
+			} else {
+				out.note = '已获取公网 IPv4；备用地址无响应，无法完成 NAT 行为细分';
+			}
+		} else {
+			out.note = '已获取公网 IPv4；服务器未提供完整 NAT 行为探测所需的替代地址';
+		}
+	} catch (e) {
+		out.error = '' + e;
+	}
+	s.close();
+	return out;
+}
+
+try {
+	if (!wan.up || !result.wan_ip)
+		die('WAN 没有可用 IPv4');
+
+	if (!sock) {
+		// Zero-dependency fallback when firmware lacks a compatible ucode-mod-socket
+		let pub = fetch_public_ipv4_http(result.device);
+		if (pub)
+			result.public_ip = pub;
+		if (is_public4(result.wan_ip) && (!pub || pub == result.wan_ip)) {
+			result.public_ip = result.wan_ip;
+			result.type = 'open';
+			result.method = 'wan-direct';
+			result.note = 'WAN 口已分配公网 IPv4（零依赖判定）';
+		} else {
+			result.type = 'client_probe';
+			result.method = 'http';
+			result.note = '固件无可用 ucode-mod-socket，将由浏览器 WebRTC 自动辅助探测 NAT';
+			if (sock_err)
+				result.socket_error = sock_err;
+		}
+	} else {
+		let candidates = [[host, port]];
+		let backups = [
+			['stun6.gou.fan', 3478],
+			['stun.miwifi.com', 3478],
+			['stun.hot-chilli.net', 3478],
+			['stun.qq.com', 3478],
+			['stun.stunprotocol.org', 3478]
+		];
+		for (let b in backups) {
+			let dup = false;
+			for (let ex in candidates) {
+				if (lc(ex[0]) == lc(b[0]) && ex[1] == b[1]) {
+					dup = true;
+					break;
+				}
+			}
+			if (!dup)
+				push(candidates, b);
+		}
+
+		let partial = null;
+		let last_err = null;
+		let done = false;
+		for (let cand in candidates) {
+			let r = probe_one_stun(cand[0], cand[1], result.wan_ip, result.device, wan);
+			if (r.type != 'unknown') {
+				result.actual_server = r.server;
+				result.resolved_ip = r.resolved_ip;
+				result.public_ip = r.public_ip;
+				result.public_port = r.public_port;
+				result.type = r.type;
+				result.method = 'stun';
+				result.note = r.note;
+				done = true;
+				break;
+			}
+			if (r.public_ip && !partial)
+				partial = r;
+			if (r.error)
+				last_err = r.error;
+		}
+		if (!done) {
+			if (partial) {
+				result.actual_server = partial.server;
+				result.resolved_ip = partial.resolved_ip;
+				result.public_ip = partial.public_ip;
+				result.public_port = partial.public_port;
+				result.type = 'client_probe';
+				result.method = 'stun-partial';
+				result.note = partial.note ?? '已获取公网 IPv4，尝试由浏览器辅助判定 NAT 类型';
+			} else {
+				let pub = fetch_public_ipv4_http(result.device);
+				if (pub) {
+					result.public_ip = pub;
+					if (is_public4(result.wan_ip) && pub == result.wan_ip) {
+						result.type = 'open';
+						result.method = 'wan-direct';
+						result.note = 'WAN 口已分配公网 IPv4';
+					} else {
+						result.type = 'client_probe';
+						result.method = 'http';
+						result.note = 'STUN 暂不可达，已通过 HTTP 获取公网 IPv4 并尝试浏览器辅助探测';
+					}
+				} else {
+					die(last_err ?? 'STUN 服务器无响应或返回不兼容');
 				}
 			}
 		}
-	} else {
-		result.note = '已获取公网 IPv4；服务器未提供完整 NAT 行为探测所需的替代地址';
 	}
-	s.close();
 } catch (e) {
 	result.error = '' + e;
 }

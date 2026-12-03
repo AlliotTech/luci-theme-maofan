@@ -215,6 +215,21 @@ let gateway_latency_ms = null;
 let gateway_latency_ip = null;
 let gateway_ping_miss = 0;
 
+// Built-in conntrack per-device traffic fallback (zero extra dependencies when nlbwmon is absent)
+const CT_POLL_INTERVAL = 6;
+const CT_DEVICE_INTERVAL = 12;
+let accounting_source = 'none';
+let nlbw_probe_done = false;
+let nlbw_available = false;
+let last_nlbw_check_mono = -300;
+let ct_enabled_tried = false;
+let ct_initialized = false;
+let ct_prev_flows = {};
+let ct_totals = {};
+let ct_last_poll_mono = -CT_POLL_INTERVAL;
+let lan_ip_to_mac = {};
+let lan_self_ip = null;
+
 function probe_gateway_latency(wan_status) {
 	let gw = null;
 	for (let r in (wan_status?.route ?? [])) {
@@ -374,6 +389,7 @@ function flush_daily_flash(now_ts) {
 function poll_known_clients(now_ts) {
 	let lan = ubus_call('network.interface.lan', 'status');
 	let lan_dev = lan.l3_device;
+	lan_self_ip = lan['ipv4-address']?.[0]?.address ?? null;
 	if (!lan_dev)
 		return false;
 
@@ -461,7 +477,131 @@ function poll_known_clients(now_ts) {
 		};
 		changed = true;
 	}
+
+	// Refresh IP -> MAC lookup table for built-in conntrack accounting fallback
+	let next_ip_map = {};
+	for (let mac, item in known_clients) {
+		if (item?.ip && item.ip != lan_self_ip)
+			next_ip_map[item.ip] = mac;
+		if (item?.ipv6 && item.ipv6 != lan_self_ip && substr(lc(item.ipv6), 0, 5) != 'fe80:')
+			next_ip_map[lc(item.ipv6)] = mac;
+	}
+	for (let lease in (ubus_call('luci-rpc', 'getDHCPLeases').dhcp_leases ?? [])) {
+		if (lease?.ipaddr && lease?.macaddr && lease.ipaddr != lan_self_ip)
+			next_ip_map[lease.ipaddr] = lc(lease.macaddr);
+	}
+	for (let mac, n in neigh_map) {
+		if (n?.ip && n.ip != lan_self_ip)
+			next_ip_map[n.ip] = mac;
+		if (n?.ipv6 && substr(lc(n.ipv6), 0, 5) != 'fe80:')
+			next_ip_map[lc(n.ipv6)] = mac;
+	}
+	lan_ip_to_mac = next_ip_map;
+
 	return changed;
+}
+
+function poll_conntrack_accounting() {
+	if (!fs.access('/proc/net/nf_conntrack'))
+		return false;
+	if (!ct_enabled_tried) {
+		ct_enabled_tried = true;
+		let acct = trim(fs.readfile('/proc/sys/net/netfilter/nf_conntrack_acct') ?? '');
+		if (acct == '0')
+			fs.writefile('/proc/sys/net/netfilter/nf_conntrack_acct', '1\n');
+	}
+	let raw = fs.readfile('/proc/net/nf_conntrack');
+	if (!raw)
+		return false;
+
+	let cur_flows = {};
+	let has_any_bytes = false;
+	for (let line in split(raw, '\n')) {
+		if (!length(line))
+			continue;
+		let parts = split(trim(line), /\s+/);
+		let plen = length(parts);
+		if (plen < 12)
+			continue;
+		let proto = parts[2];
+		let s1 = null, d1 = null, sp1 = '', dp1 = '', b1 = null;
+		let s2 = null, d2 = null, b2 = null;
+		for (let i = 4; i < plen; i++) {
+			let tok = parts[i];
+			let p4 = substr(tok, 0, 4);
+			if (p4 == 'src=') {
+				if (s1 == null) s1 = substr(tok, 4);
+				else if (s2 == null) s2 = substr(tok, 4);
+			} else if (p4 == 'dst=') {
+				if (d1 == null) d1 = substr(tok, 4);
+				else if (d2 == null) d2 = substr(tok, 4);
+			} else {
+				let p6 = substr(tok, 0, 6);
+				if (p6 == 'sport=') {
+					if (!length(sp1)) sp1 = substr(tok, 6);
+				} else if (p6 == 'dport=') {
+					if (!length(dp1)) dp1 = substr(tok, 6);
+				} else if (p6 == 'bytes=') {
+					if (b1 == null) b1 = +substr(tok, 6);
+					else if (b2 == null) { b2 = +substr(tok, 6); break; }
+				}
+			}
+		}
+		if (b1 == null || b2 == null || !s1 || !d1)
+			continue;
+		has_any_bytes = true;
+
+		let s1k = index(s1, ':') >= 0 ? lc(s1) : s1;
+		let d1k = index(d1, ':') >= 0 ? lc(d1) : d1;
+		let s2k = s2 ? (index(s2, ':') >= 0 ? lc(s2) : s2) : null;
+		let m1 = lan_ip_to_mac[s1k];
+		let m2 = lan_ip_to_mac[d1k];
+		let m2r = s2k ? lan_ip_to_mac[s2k] : null;
+
+		let mac = null, rx = 0, tx = 0;
+		if (m1 && !m2 && d1k != lan_self_ip) {
+			mac = m1;
+			tx = b1;
+			rx = b2;
+		} else if (!m1 && s1k != lan_self_ip && (m2 || m2r)) {
+			mac = m2 ?? m2r;
+			rx = b1;
+			tx = b2;
+		} else {
+			continue;
+		}
+
+		let fkey = proto + '|' + s1k + '|' + sp1 + '|' + d1k + '|' + dp1;
+		cur_flows[fkey] = [rx, tx];
+
+		let drx = 0, dtx = 0;
+		let prev = ct_prev_flows[fkey];
+		if (prev) {
+			drx = rx >= prev[0] ? (rx - prev[0]) : rx;
+			dtx = tx >= prev[1] ? (tx - prev[1]) : tx;
+		} else if (ct_initialized) {
+			drx = rx;
+			dtx = tx;
+		}
+
+		if (!ct_totals[mac])
+			ct_totals[mac] = { rx: 0, tx: 0 };
+		if (drx > 0)
+			ct_totals[mac].rx += drx;
+		if (dtx > 0)
+			ct_totals[mac].tx += dtx;
+	}
+	ct_prev_flows = cur_flows;
+	ct_initialized = true;
+	let acct_now = trim(fs.readfile('/proc/sys/net/netfilter/nf_conntrack_acct') ?? '');
+	return has_any_bytes || acct_now == '1';
+}
+
+function clone_ct_totals() {
+	let out = {};
+	for (let mac, v in ct_totals)
+		out[mac] = { rx: v.rx, tx: v.tx };
+	return out;
 }
 
 write_daily_ram(time());
@@ -565,7 +705,8 @@ function write_history(now, mono) {
 		gateway_latency_ip: gateway_latency_ip,
 		wan_latest: wan_latest,
 		wan_samples: wan_samples,
-		device_interval: DEVICE_INTERVAL,
+		accounting_source: accounting_source,
+		device_interval: accounting_source == 'conntrack' ? CT_DEVICE_INTERVAL : DEVICE_INTERVAL,
 		device_updated: device_updated,
 		devices: exported_devices
 	};
@@ -649,19 +790,69 @@ while (running) {
 		prev_cpu = ticks;
 	}
 
-	// 3. Per-device accounting rate, known-client roster & daily stats (every DEVICE_INTERVAL seconds)
-	if (mono != null && (mono - last_device_poll_mono) >= DEVICE_INTERVAL) {
+	// 3. Per-device accounting rate, known-client roster & daily stats
+	// Probe nlbwmon availability once on start (and re-check every 5 min if absent).
+	if (mono != null && (!nlbw_probe_done || (!nlbw_available && (mono - last_nlbw_check_mono) >= 300))) {
+		last_nlbw_check_mono = mono;
+		nlbw_probe_done = true;
+		let probe = read_nlbw_totals();
+		if (probe != null) {
+			if (accounting_source != 'nlbwmon') {
+				prev_totals = probe;
+				prev_totals_mono = mono;
+			}
+			nlbw_available = true;
+			accounting_source = 'nlbwmon';
+		} else {
+			nlbw_available = false;
+			if (!length(keys(lan_ip_to_mac)))
+				poll_known_clients(now);
+			if (poll_conntrack_accounting()) {
+				accounting_source = 'conntrack';
+				ct_last_poll_mono = mono;
+			}
+		}
+	}
+
+	// In built-in conntrack fallback mode, sample /proc/net/nf_conntrack every 6s (or 15s under heavy load)
+	if (!nlbw_available && mono != null) {
+		let ct_cnt = read_num('/proc/sys/net/netfilter/nf_conntrack_count') ?? 0;
+		let ct_gap = ct_cnt > 5000 ? 15 : CT_POLL_INTERVAL;
+		if ((mono - ct_last_poll_mono) >= ct_gap) {
+			ct_last_poll_mono = mono;
+			if (poll_conntrack_accounting())
+				accounting_source = 'conntrack';
+		}
+	}
+
+	let eff_dev_interval = (accounting_source == 'conntrack') ? CT_DEVICE_INTERVAL : DEVICE_INTERVAL;
+	if (mono != null && (mono - last_device_poll_mono) >= eff_dev_interval) {
 		last_device_poll_mono = mono;
 		let roster_changed = poll_known_clients(now);
-		let totals = read_nlbw_totals();
+		let totals = null;
+		if (nlbw_available) {
+			totals = read_nlbw_totals();
+			if (totals == null) {
+				nlbw_available = false;
+				prev_totals = null;
+				prev_totals_mono = null;
+				if (poll_conntrack_accounting()) {
+					accounting_source = 'conntrack';
+					totals = clone_ct_totals();
+				}
+			}
+		} else if (accounting_source == 'conntrack') {
+			totals = clone_ct_totals();
+		}
 		let today_k = date_key(now);
 		let need_daily_write = roster_changed || daily_dirty;
 		if (totals != null) {
 			if (prev_totals != null && prev_totals_mono != null) {
 				let dt_dev = mono - prev_totals_mono;
+				let min_dt = (accounting_source == 'conntrack') ? 8 : 20;
 				if (!daily_days[today_k])
 					daily_days[today_k] = {};
-				if (dt_dev >= 20 && dt_dev <= 120) {
+				if (dt_dev >= min_dt && dt_dev <= 120) {
 					let day_bucket = daily_days[today_k];
 					let day_changed = false;
 					for (let mac, cur in totals) {

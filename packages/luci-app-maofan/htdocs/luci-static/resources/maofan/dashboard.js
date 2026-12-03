@@ -3,7 +3,7 @@
 'require maofan.core as core';
 'require maofan.overlays as overlays';
 
-var VERSION = '0.8.3';
+var VERSION = '0.8.4';
 var SVG_NS = 'http://www.w3.org/2000/svg';
 var DEFAULT_VISIBLE_DEVICES = 6;
 
@@ -998,7 +998,149 @@ function mount(root, api) {
 		}, 1500);
 	}
 
+	var clientNatState = { key: null, running: false, result: null };
+
+	function isPublicIPv4(ip) {
+		if (!ip || !/^\d+\.\d+\.\d+\.\d+$/.test(ip))
+			return false;
+		var p = ip.split('.').map(Number);
+		if (p.some(function(n) { return n < 0 || n > 255; }))
+			return false;
+		var o0 = p[0], o1 = p[1], o2 = p[2];
+		if (o0 === 0 || o0 === 10 || o0 === 127 || o0 >= 224) return false;
+		if (o0 === 100 && o1 >= 64 && o1 <= 127) return false;
+		if (o0 === 169 && o1 === 254) return false;
+		if (o0 === 172 && o1 >= 16 && o1 <= 31) return false;
+		if (o0 === 192 && o1 === 168) return false;
+		if (o0 === 198 && (o1 === 18 || o1 === 19)) return false;
+		if (o0 === 192 && o1 === 0 && (o2 === 0 || o2 === 2)) return false;
+		return true;
+	}
+
+	function startClientNatProbe(probeKey, wanIp) {
+		var PC = window.RTCPeerConnection || window.webkitRTCPeerConnection || window.mozRTCPeerConnection;
+		clientNatState = { key: probeKey, running: true, result: null };
+		if (!PC) {
+			clientNatState = {
+				key: probeKey,
+				running: false,
+				result: { type: 'online_only', note: '当前浏览器不支持 WebRTC 探测，请点击右侧「测 NAT ↗」在线检测', time: Math.floor(Date.now() / 1000) }
+			};
+			if (latest && !stopped)
+				updateView(latest);
+			return;
+		}
+		var finished = false;
+		var byRport = {};
+		var allMapped = {};
+		var firstPubIp = null;
+		var pc = null;
+		var timerId = null;
+
+		function finish() {
+			if (finished)
+				return;
+			finished = true;
+			if (timerId)
+				clearTimeout(timerId);
+			try { if (pc) pc.close(); } catch (e) {}
+
+			var isSym = false;
+			Object.keys(byRport).forEach(function(rp) {
+				if (Object.keys(byRport[rp]).length >= 2)
+					isSym = true;
+			});
+			var mappedList = Object.keys(allMapped);
+			var res;
+			if (isSym) {
+				res = {
+					type: 'symmetric',
+					public_ip: firstPubIp,
+					note: '浏览器 WebRTC 双 STUN 探测：不同服务器映射端口不同，判定为对称型 NAT（NAT4）',
+					time: Math.floor(Date.now() / 1000)
+				};
+			} else if (mappedList.length >= 1) {
+				if (wanIp && firstPubIp && firstPubIp === wanIp) {
+					res = {
+						type: 'open',
+						public_ip: firstPubIp,
+						note: '浏览器 WebRTC 探测：公网地址与 WAN IP 一致',
+						time: Math.floor(Date.now() / 1000)
+					};
+				} else {
+					res = {
+						type: 'cone',
+						public_ip: firstPubIp,
+						note: '浏览器 WebRTC 探测：多 STUN 端口映射一致，属于锥形 NAT（NAT1~3）；点击右侧「测 NAT ↗」可细分 1/2/3',
+						time: Math.floor(Date.now() / 1000)
+					};
+				}
+			} else {
+				res = {
+					type: 'online_only',
+					public_ip: firstPubIp,
+					note: '浏览器未能收到 STUN 响应（可能被插件拦截），请点击右侧「测 NAT ↗」在线检测',
+					time: Math.floor(Date.now() / 1000)
+				};
+			}
+			if (clientNatState.key === probeKey) {
+				clientNatState = { key: probeKey, running: false, result: res };
+				if (latest && !stopped)
+					updateView(latest);
+			}
+		}
+
+		try {
+			pc = new PC({
+				iceServers: [{
+					urls: [
+						'stun:stun6.gou.fan:3478',
+						'stun:stun.miwifi.com:3478',
+						'stun:stun.qq.com:3478',
+						'stun:stun.hot-chilli.net:3478'
+					]
+				}]
+			});
+			pc.onicecandidate = function(ev) {
+				if (!ev || !ev.candidate) {
+					if (ev && !ev.candidate)
+						finish();
+					return;
+				}
+				var c = ev.candidate.candidate || '';
+				if (c.indexOf(' typ srflx') < 0)
+					return;
+				var parts = c.split(/\s+/);
+				var pubIp = parts[4];
+				var pubPort = parts[5];
+				if (!isPublicIPv4(pubIp) || !pubPort)
+					return;
+				if (!firstPubIp)
+					firstPubIp = pubIp;
+				var rpIdx = parts.indexOf('rport');
+				var rport = (rpIdx >= 0 && parts[rpIdx + 1]) ? parts[rpIdx + 1] : 'default';
+				if (!byRport[rport])
+					byRport[rport] = {};
+				var mKey = pubIp + ':' + pubPort;
+				byRport[rport][mKey] = true;
+				allMapped[mKey] = true;
+			};
+			pc.onicegatheringstatechange = function() {
+				if (pc && pc.iceGatheringState === 'complete')
+					finish();
+			};
+			pc.createDataChannel('mf');
+			pc.createOffer().then(function(offer) {
+				return pc.setLocalDescription(offer);
+			}).catch(finish);
+			timerId = setTimeout(finish, 3500);
+		} catch (e) {
+			finish();
+		}
+	}
+
 	async function triggerNat() {
+		clientNatState = { key: null, running: false, result: null };
 		try {
 			await api.nat();
 			errorText = '';
@@ -1290,7 +1432,7 @@ function mount(root, api) {
 		};
 		var nlbwNoticeEl = add(el('div', 'mf-notice warn'), [
 			icon('alert', 'mf-notice-svg'),
-			el('span', '', '未安装或无法读取 nlbwmon，设备流量暂不可用。')
+			el('span', '', '暂未检测到 nlbwmon 或内核 conntrack 流量计数，单设备流量暂不可用。')
 		]);
 		nlbwNoticeEl.style.display = 'none';
 		add(devicesCard, [devHead, tableWrap, emptyClientsEl, toggleMoreBtn, nlbwNoticeEl]);
@@ -1883,35 +2025,59 @@ function mount(root, api) {
 		ui.connFill.className = 'mf-bar-fill ' + (cPct >= 85 ? 'mf-bar-danger' : (cPct >= 65 ? 'mf-bar-warn' : 'mf-bar-down'));
 		setText(ui.connPct, cPct < 1 && cPct > 0 ? cPct.toFixed(1) + '%' : Math.round(cPct) + '%');
 
-		// KPI: NAT badge (open / NAT1 = green, NAT2 = blue, NAT3 = yellow, NAT4 = red)
+		// KPI: NAT badge (open / NAT1 = green, NAT2 / cone = blue, NAT3 = yellow, NAT4 = red)
 		var natMap = {
 			open: { text: '公网直连', cls: 'ok' },
 			'full-cone': { text: 'NAT1 · 全锥形', cls: 'ok' },
 			restricted: { text: 'NAT2 · 受限锥形', cls: 'info' },
+			cone: { text: '锥形 NAT (1~3)', cls: 'info' },
 			'port-restricted': { text: 'NAT3 · 端口受限', cls: 'warn' },
 			symmetric: { text: 'NAT4 · 对称型', cls: 'danger' },
+			online_only: { text: '需在线检测', cls: 'muted' },
 			unknown: { text: '无法完整判定', cls: 'muted' }
 		};
+		var effNat = s.nat || null;
+		var natFromBrowser = false;
+		if (!s.nat_running && effNat && effNat.type === 'client_probe') {
+			var probeKey = (effNat.wan_ip || '') + '|' + (effNat.time || '');
+			if (clientNatState.key !== probeKey && !clientNatState.running)
+				startClientNatProbe(probeKey, s.wan && s.wan.ip);
+			if (clientNatState.key === probeKey && clientNatState.result) {
+				effNat = Object.assign({}, effNat, {
+					type: clientNatState.result.type,
+					note: clientNatState.result.note,
+					public_ip: effNat.public_ip || clientNatState.result.public_ip || null,
+					time: clientNatState.result.time || effNat.time
+				});
+				natFromBrowser = true;
+			}
+		}
+
+		var natBusy = !!(s.nat_running || (effNat && effNat.type === 'client_probe' && clientNatState.running));
 		var natInfo;
-		if (s.nat_running)
+		if (natBusy)
 			natInfo = { text: '检测中…', cls: 'info' };
-		else if (s.nat && s.time - s.nat.time > 86400)
+		else if (effNat && s.time - effNat.time > 86400)
 			natInfo = { text: '检测已过期', cls: 'muted' };
+		else if (effNat && effNat.type === 'unknown' && effNat.error && effNat.error.indexOf('ucode-mod-socket') >= 0)
+			natInfo = { text: '需在线检测', cls: 'muted' };
 		else
-			natInfo = natMap[(s.nat || {}).type] || { text: '尚未检测', cls: 'muted' };
+			natInfo = natMap[(effNat || {}).type] || { text: '尚未检测', cls: 'muted' };
 
 		ui.natBadge.className = 'mf-badge ' + natInfo.cls;
 		setText(ui.natBadge, natInfo.text);
 		var natNote = 'stun6.gou.fan';
-		if (s.nat && s.nat.time) {
-			var ageMin = Math.max(0, Math.floor((s.time - s.nat.time) / 60));
+		if (natFromBrowser) {
+			natNote = effNat.type === 'online_only' ? '请点右侧测 NAT' : '浏览器探测 · 零依赖';
+		} else if (effNat && effNat.time) {
+			var ageMin = Math.max(0, Math.floor((s.time - effNat.time) / 60));
 			var ageText = ageMin < 1 ? '刚刚' : (ageMin < 60 ? (ageMin + ' 分钟前') : (Math.floor(ageMin / 60) + ' 小时前'));
 			natNote = 'WAN 口 · ' + ageText;
 		}
 		setText(ui.natNote, natNote);
-		ui.natBtn.disabled = !!s.nat_running;
-		ui.natBtn.classList.toggle('is-spinning', !!s.nat_running);
-		ui.natCard.title = (s.nat && (s.nat.error || s.nat.note)) || '使用配置中的 STUN 服务器检测 IPv4 NAT';
+		ui.natBtn.disabled = natBusy;
+		ui.natBtn.classList.toggle('is-spinning', natBusy);
+		ui.natCard.title = (effNat && (effNat.error || effNat.note)) || '使用配置中的 STUN 服务器检测 IPv4 NAT';
 
 		renderTrafficChart();
 
@@ -1925,7 +2091,7 @@ function mount(root, api) {
 		ui.wanProtoDot.classList.toggle('is-up', wanUp);
 		setText(ui.wanProtoText, wanUp ? formatWanProto(s.wan.proto) : '未联网');
 		setText(ui.wanIpEl, s.wan.ip);
-		setText(ui.pubIpEl, s.nat && s.nat.public_ip);
+		setText(ui.pubIpEl, effNat && effNat.public_ip);
 		setText(ui.gwEl, s.wan.gateway);
 		var lat = s.wan.gateway_latency_ms;
 		if (lat != null && Number.isFinite(lat)) {
@@ -1955,7 +2121,7 @@ function mount(root, api) {
 		setText(ui.ipv6El, hasV6 ? '已分配前缀／地址' : '未获取地址');
 		ui.ipv6El.className = 'mf-row-val ' + (hasV6 ? 'is-ok' : 'is-muted');
 
-		var status = core.ipStatus(s.wan, s.nat, s.time);
+		var status = core.ipStatus(s.wan, effNat, s.time);
 		ui.pubIpEl.title = status.text;
 
 		// Clients (Online & Offline)

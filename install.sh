@@ -6,7 +6,7 @@
 set -eu
 
 REPO="huladabang/luci-theme-maofan"
-DEFAULT_VER="0.8.3"
+DEFAULT_VER="0.8.4"
 DEFAULT_REL="r1"
 META_URL="https://mao.fan/openwrt/theme/latest.json"
 API_URL="https://api.github.com/repos/${REPO}/releases/latest"
@@ -299,8 +299,31 @@ check_runtime_deps() {
 	MISSING_DEPS="$(printf '%s' "$MISSING_DEPS" | sed 's/^ *//')"
 }
 
+is_snapshot_firmware() {
+	grep -qi 'SNAPSHOT' /etc/openwrt_release /etc/os-release 2>/dev/null
+}
+
 ensure_deps() {
 	check_runtime_deps
+	[ -z "$MISSING_DEPS" ] && [ "$NEED_SOCKET" -eq 0 ] && return 0
+
+	# 如果系统残留了版本/符号不兼容的 ucode-mod-socket（常见于 SNAPSHOT 跨日期安装），自动清理以免干扰
+	if [ "$NEED_SOCKET" -eq 1 ] && [ -f /usr/lib/ucode/socket.so ]; then
+		warn "检测到已安装的 ucode-mod-socket 与当前固件 libucode 版本不兼容，正在自动清理并改用内置零依赖 NAT 探测..."
+		if [ "$PKG_MGR" = "apk" ]; then
+			apk del ucode-mod-socket >/dev/null 2>&1 || true
+		elif [ "$PKG_MGR" = "opkg" ]; then
+			opkg remove ucode-mod-socket >/dev/null 2>&1 || true
+		fi
+		NEED_SOCKET=0
+	fi
+
+	# SNAPSHOT 固件跳过在线拉取 ucode-mod-socket，避免跨日期 ABI 冲突；内置零依赖 NAT 探测开箱即用
+	if [ "$NEED_SOCKET" -eq 1 ] && is_snapshot_firmware; then
+		log "检测到 SNAPSHOT 固件，跳过在线拉取 ucode-mod-socket（避免跨版本符号冲突），已启用内置零依赖 NAT 探测"
+		NEED_SOCKET=0
+	fi
+
 	[ -z "$MISSING_DEPS" ] && [ "$NEED_SOCKET" -eq 0 ] && return 0
 
 	case "$PKG_MGR" in
@@ -312,9 +335,14 @@ ensure_deps() {
 				opkg install $MISSING_DEPS || die "必要依赖安装失败：${MISSING_DEPS}（请先检查软件源网络或手动安装）"
 			fi
 			if [ "$NEED_SOCKET" -eq 1 ]; then
-				log "尝试安装可选组件 ucode-mod-socket（用于本机 STUN NAT 检测）..."
-				if ! opkg install ucode-mod-socket >/dev/null 2>&1; then
-					warn "软件源未提供 ucode-mod-socket（OpenWrt 23.05 常见），已跳过；不影响核心功能，仍可点击首页「测 NAT ↗」在线检测"
+				log "尝试安装可选组件 ucode-mod-socket（用于路由本机 STUN 细分 NAT）..."
+				if opkg install ucode-mod-socket >/dev/null 2>&1; then
+					if ! ucode -e "require('socket')" >/dev/null 2>&1; then
+						warn "ucode-mod-socket 与当前固件版本不兼容，已自动卸载回滚，将使用内置零依赖 NAT 探测"
+						opkg remove ucode-mod-socket >/dev/null 2>&1 || true
+					fi
+				else
+					log "软件源未提供 ucode-mod-socket，已自动切换为内置零依赖 NAT 探测"
 				fi
 			fi
 			;;
@@ -326,9 +354,14 @@ ensure_deps() {
 				apk add $MISSING_DEPS || die "必要依赖安装失败：${MISSING_DEPS}（请先检查软件源网络或手动安装）"
 			fi
 			if [ "$NEED_SOCKET" -eq 1 ]; then
-				log "尝试安装可选组件 ucode-mod-socket（用于本机 STUN NAT 检测）..."
-				if ! apk add ucode-mod-socket >/dev/null 2>&1; then
-					warn "软件源未提供 ucode-mod-socket，已跳过；不影响核心功能，仍可点击首页「测 NAT ↗」在线检测"
+				log "尝试安装可选组件 ucode-mod-socket（用于路由本机 STUN 细分 NAT）..."
+				if apk add ucode-mod-socket >/dev/null 2>&1; then
+					if ! ucode -e "require('socket')" >/dev/null 2>&1; then
+						warn "ucode-mod-socket 与当前固件版本不兼容，已自动卸载回滚，将使用内置零依赖 NAT 探测"
+						apk del ucode-mod-socket >/dev/null 2>&1 || true
+					fi
+				else
+					log "软件源未提供 ucode-mod-socket，已自动切换为内置零依赖 NAT 探测"
 				fi
 			fi
 			;;
@@ -337,7 +370,7 @@ ensure_deps() {
 				die "当前系统缺少必要运行组件：${MISSING_DEPS}，且未检测到可用包管理器"
 			fi
 			if [ "$NEED_SOCKET" -eq 1 ]; then
-				warn "当前固件未内置 ucode-mod-socket，已跳过本机 STUN 探测；仍可点击首页「测 NAT ↗」在线检测"
+				log "当前固件未内置 ucode-mod-socket，已自动启用内置零依赖 NAT 探测"
 			fi
 			;;
 	esac
@@ -416,12 +449,17 @@ if [ "$AUTO_ENABLE" -eq 1 ] && command -v uci >/dev/null 2>&1; then
 	log "已自动启用 MaoFan 主题"
 fi
 
-# 提示可选组件 nlbwmon
+# 清理旧的 NAT 缓存，使升级后立即按最新逻辑重新探测
+rm -f /tmp/maofan-nat.json
+
+# 提示单设备流量统计引擎
 if ! command -v nlbw >/dev/null 2>&1; then
-	if [ "$PKG_MGR" = "apk" ]; then
-		warn "当前未安装 nlbwmon，设备实时速率与今日/本月流量统计将不可用（可选执行：apk add nlbwmon luci-app-nlbwmon）"
+	if [ -r /proc/net/nf_conntrack ]; then
+		log "未检测到 nlbwmon，已自动启用内置 conntrack 轻量单设备流量统计（开箱即用，零额外依赖）"
+	elif [ "$PKG_MGR" = "apk" ]; then
+		warn "未检测到 nlbwmon 或 conntrack，单设备流量统计将不可用（可选执行：apk add nlbwmon luci-app-nlbwmon）"
 	else
-		warn "当前未安装 nlbwmon，设备实时速率与今日/本月流量统计将不可用（可选执行：opkg install nlbwmon luci-app-nlbwmon）"
+		warn "未检测到 nlbwmon 或 conntrack，单设备流量统计将不可用（可选执行：opkg install nlbwmon luci-app-nlbwmon）"
 	fi
 fi
 

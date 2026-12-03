@@ -160,6 +160,59 @@ function compareVersion(a, b) {
 	return 0;
 }
 
+function summarizeWans(wans, fallbackWan) {
+	var list = Array.isArray(wans) && wans.length
+		? wans
+		: (fallbackWan ? [fallbackWan] : []);
+	var online = 0;
+	var offlineNames = [];
+	var primary = null;
+	list.forEach(function(w) {
+		if (!w)
+			return;
+		if (w.up) {
+			online++;
+			if (!primary)
+				primary = w;
+		} else {
+			offlineNames.push(w.label || w.name || 'WAN');
+		}
+	});
+	if (!primary && list.length)
+		primary = list[0];
+	var total = list.length;
+	var state = 'down';
+	if (online > 0)
+		state = (total > 1 && online < total) ? 'partial' : 'ok';
+	return {
+		list: list,
+		total: total,
+		online: online,
+		offlineNames: offlineNames,
+		state: state,
+		primary: primary
+	};
+}
+
+function pickActiveWan(wans, selectedName, fallbackWan) {
+	var list = Array.isArray(wans) && wans.length
+		? wans
+		: (fallbackWan ? [fallbackWan] : []);
+	if (!list.length)
+		return fallbackWan || null;
+	if (selectedName) {
+		for (var i = 0; i < list.length; i++) {
+			if (list[i] && list[i].name === selectedName)
+				return list[i];
+		}
+	}
+	for (var j = 0; j < list.length; j++) {
+		if (list[j] && list[j].up)
+			return list[j];
+	}
+	return list[0];
+}
+
 return baseclass.extend({
 	public4: public4,
 	ipStatus: ipStatus,
@@ -169,5 +222,7 @@ return baseclass.extend({
 	rateParts: rateParts,
 	rate: rate,
 	bytes: bytes,
-	compareVersion: compareVersion
+	compareVersion: compareVersion,
+	summarizeWans: summarizeWans,
+	pickActiveWan: pickActiveWan
 });

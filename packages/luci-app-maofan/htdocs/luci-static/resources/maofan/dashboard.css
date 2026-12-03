@@ -269,6 +269,11 @@ html[data-darkmode="true"] .mf-dashboard {
 	color: var(--mf-danger-fg);
 }
 
+.mf-status.is-warn {
+	background: var(--mf-warn-bg);
+	color: var(--mf-warn-fg);
+}
+
 .mf-status-item {
 	display: inline-flex;
 	align-items: center;
@@ -299,6 +304,48 @@ html[data-darkmode="true"] .mf-dashboard {
 .mf-pulse-dot.is-down {
 	background: var(--mf-danger);
 	box-shadow: 0 0 0 3px rgba(229, 72, 77, 0.22);
+}
+
+.mf-pulse-dot.is-warn {
+	background: var(--mf-warn);
+	box-shadow: 0 0 0 3px rgba(212, 136, 6, 0.22);
+}
+
+.mf-kpi-note-multi {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font-variant-numeric: tabular-nums;
+}
+
+.mf-inet-head-extra {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+
+.mf-wan-tab-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+}
+
+.mf-wan-tab-dot {
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	flex: none;
+	background: var(--mf-muted);
+}
+
+.mf-wan-tab-dot.is-up {
+	background: #25b865;
+}
+
+.mf-wan-tab-dot.is-down {
+	background: var(--mf-danger);
 }
 
 /* Cards */

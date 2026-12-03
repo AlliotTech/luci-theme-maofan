@@ -2,6 +2,7 @@
 import * as fs from 'fs';
 import { cursor } from 'uci';
 import { connect } from 'ubus';
+import { discover_wans } from './wan.uc';
 
 const STUN_BIN = '/usr/libexec/maofan-stun';
 
@@ -16,20 +17,15 @@ try {
 const c = cursor();
 const host = trim(c.get('maofan', 'main', 'stun_host') ?? '') || 'stun6.gou.fan';
 const port = +(c.get('maofan', 'main', 'stun_port') ?? 3478) || 3478;
-let iface = c.get('maofan', 'main', 'wan') ?? 'wan';
-if (!match(iface, /^[A-Za-z0-9_]{1,32}$/))
-	iface = 'wan';
+const bus = connect();
 
-const wan = connect().call('network.interface.' + iface, 'status', {}) ?? {};
-let result = {
-	server: host,
-	port,
-	time: time(),
-	wan_ip: wan['ipv4-address']?.[0]?.address,
-	device: wan.l3_device,
-	type: 'unknown',
-	note: '无法完整判定 NAT 类型'
-};
+function ubus_call(obj, method, args) {
+	try {
+		return bus.call(obj, method, args ?? {}) ?? {};
+	} catch (e) {
+		return {};
+	}
+}
 
 function u16(v) {
 	return chr((v >> 8) & 255) + chr(v & 255);
@@ -415,101 +411,159 @@ function probe_via_ucode(target_host, target_port, wan_ip, wan_dev, wan_status) 
 	return out;
 }
 
-try {
-	if (!wan.up || !result.wan_ip)
-		die('WAN 没有可用 IPv4');
+function probe_single_wan(w, candidates, has_bin, prev_entry) {
+	let wan_status = w?.status ?? {};
+	let res = {
+		server: host,
+		port,
+		time: time(),
+		wan_ip: w?.ip ?? null,
+		device: w?.device ?? null,
+		type: 'unknown',
+		note: '无法完整判定 NAT 类型'
+	};
+	try {
+		if (!w?.up || !res.wan_ip)
+			die('WAN 没有可用 IPv4');
 
-	let has_bin = fs.access(STUN_BIN, 'x');
-	if (!has_bin && !sock) {
-		if (sock_err)
-			result.socket_error = sock_err;
-		die('缺少 maofan-stun 工具或 ucode-mod-socket，请运行一键安装脚本升级或点击「测 NAT ↗」');
-	}
+		if (!has_bin && !sock) {
+			if (sock_err)
+				res.socket_error = sock_err;
+			die('缺少 maofan-stun 工具或 ucode-mod-socket，请运行一键安装脚本升级或点击「测 NAT ↗」');
+		}
 
-	// Primary: user-configured / stun6.gou.fan:3478; single domestic backup: stun.miwifi.com:3478
-	let candidates = [[host, port]];
-	for (let b in [['stun6.gou.fan', 3478], ['stun.miwifi.com', 3478]]) {
-		let dup = false;
-		for (let ex in candidates) {
-			if (lc(ex[0]) == lc(b[0]) && ex[1] == b[1]) {
-				dup = true;
+		let partial = null;
+		let last_err = null;
+		let done = false;
+		for (let cand in candidates) {
+			let r = null;
+			let used_method = null;
+			if (has_bin) {
+				r = probe_via_binary(cand[0], cand[1], res.wan_ip, res.device, wan_status);
+				used_method = 'maofan-stun';
+			}
+			if (!r && sock) {
+				r = probe_via_ucode(cand[0], cand[1], res.wan_ip, res.device, wan_status);
+				used_method = 'ucode-stun';
+			}
+			if (!r) {
+				last_err = 'STUN 探测进程无输出';
+				continue;
+			}
+			if (r.type && r.type != 'unknown') {
+				res.actual_server = r.server ?? cand[0];
+				res.resolved_ip = r.resolved_ip;
+				res.public_ip = r.public_ip;
+				res.public_port = r.public_port;
+				res.type = r.type;
+				res.method = used_method;
+				res.note = r.note;
+				done = true;
 				break;
 			}
+			if (r.public_ip && !partial) {
+				partial = r;
+				partial.method = used_method;
+			}
+			if (r.error)
+				last_err = r.error;
 		}
-		if (!dup)
-			push(candidates, b);
+
+		if (!done) {
+			if (partial) {
+				res.actual_server = partial.server;
+				res.resolved_ip = partial.resolved_ip;
+				res.public_ip = partial.public_ip;
+				res.public_port = partial.public_port;
+				res.method = partial.method;
+				res.note = partial.note ?? '已获取公网 IPv4，但无法完成 NAT 类型细分';
+			} else {
+				die(last_err ?? 'STUN 服务器无响应或返回不兼容');
+			}
+		}
+	} catch (e) {
+		res.error = '' + e;
 	}
 
-	let partial = null;
-	let last_err = null;
-	let done = false;
-	for (let cand in candidates) {
-		let r = null;
-		let used_method = null;
-		if (has_bin) {
-			r = probe_via_binary(cand[0], cand[1], result.wan_ip, result.device, wan);
-			used_method = 'maofan-stun';
-		}
-		if (!r && sock) {
-			r = probe_via_ucode(cand[0], cand[1], result.wan_ip, result.device, wan);
-			used_method = 'ucode-stun';
-		}
-		if (!r) {
-			last_err = 'STUN 探测进程无输出';
-			continue;
-		}
-		if (r.type && r.type != 'unknown') {
-			result.actual_server = r.server ?? cand[0];
-			result.resolved_ip = r.resolved_ip;
-			result.public_ip = r.public_ip;
-			result.public_port = r.public_port;
-			result.type = r.type;
-			result.method = used_method;
-			result.note = r.note;
-			done = true;
+	res.time = time();
+
+	// Keep existing valid NAT cache for the same WAN IP if this refresh failed transiently
+	if ((res.error || !res.public_ip) && type(prev_entry) == 'object' && !prev_entry.error && prev_entry.public_ip &&
+		prev_entry.wan_ip == res.wan_ip && prev_entry.device == res.device && prev_entry.server == res.server) {
+		return { entry: prev_entry, preserved: true };
+	}
+	return { entry: res, preserved: false };
+}
+
+let wan_info = discover_wans(c, ubus_call);
+let targets = length(wan_info.wans) ? wan_info.wans : [{ name: 'wan', up: false, ip: null, device: null, status: {} }];
+
+let prev_nat = null;
+let prev_raw = fs.readfile('/tmp/maofan-nat.json');
+if (prev_raw) {
+	try { prev_nat = json(prev_raw); } catch (e) {}
+}
+
+let has_bin = fs.access(STUN_BIN, 'x');
+
+// Primary: user-configured / stun6.gou.fan:3478; single domestic backup: stun.miwifi.com:3478
+let candidates = [[host, port]];
+for (let b in [['stun6.gou.fan', 3478], ['stun.miwifi.com', 3478]]) {
+	let dup = false;
+	for (let ex in candidates) {
+		if (lc(ex[0]) == lc(b[0]) && ex[1] == b[1]) {
+			dup = true;
 			break;
 		}
-		if (r.public_ip && !partial) {
-			partial = r;
-			partial.method = used_method;
-		}
-		if (r.error)
-			last_err = r.error;
 	}
-
-	if (!done) {
-		if (partial) {
-			result.actual_server = partial.server;
-			result.resolved_ip = partial.resolved_ip;
-			result.public_ip = partial.public_ip;
-			result.public_port = partial.public_port;
-			result.method = partial.method;
-			result.note = partial.note ?? '已获取公网 IPv4，但无法完成 NAT 类型细分';
-		} else {
-			die(last_err ?? 'STUN 服务器无响应或返回不兼容');
-		}
-	}
-} catch (e) {
-	result.error = '' + e;
+	if (!dup)
+		push(candidates, b);
 }
 
-result.time = time();
+let wans_result = {};
+let all_preserved = true;
+for (let w in targets) {
+	let prev_entry = prev_nat?.wans?.[w.name];
+	if (!prev_entry && prev_nat && !prev_nat.wans && prev_nat.wan_ip == w.ip && prev_nat.device == w.device)
+		prev_entry = prev_nat;
+	let out = probe_single_wan(w, candidates, has_bin, prev_entry);
+	wans_result[w.name] = out.entry;
+	if (!out.preserved)
+		all_preserved = false;
+}
 
-// Keep existing valid NAT cache for the same WAN IP if this refresh failed transiently
-let preserve_prev = false;
-if (result.error || !result.public_ip) {
-	let prev_raw = fs.readfile('/tmp/maofan-nat.json');
-	if (prev_raw) {
-		try {
-			let prev = json(prev_raw);
-			if (type(prev) == 'object' && !prev.error && prev.public_ip &&
-				prev.wan_ip == result.wan_ip && prev.device == result.device && prev.server == result.server) {
-				preserve_prev = true;
-			}
-		} catch (e) {}
+let primary_name = wan_info.primary?.name ?? targets[0].name;
+let main_entry = wans_result[primary_name] ?? wans_result[keys(wans_result)[0]];
+if (main_entry?.error || !main_entry?.public_ip) {
+	for (let k in keys(wans_result)) {
+		let cand = wans_result[k];
+		if (!cand.error && cand.public_ip) {
+			main_entry = cand;
+			break;
+		}
 	}
 }
-if (!preserve_prev) {
+
+let result = {
+	version: 2,
+	server: main_entry.server,
+	port: main_entry.port,
+	time: main_entry.time,
+	wan_ip: main_entry.wan_ip,
+	device: main_entry.device,
+	type: main_entry.type,
+	note: main_entry.note,
+	wans: wans_result
+};
+if (main_entry.actual_server) result.actual_server = main_entry.actual_server;
+if (main_entry.resolved_ip) result.resolved_ip = main_entry.resolved_ip;
+if (main_entry.public_ip) result.public_ip = main_entry.public_ip;
+if (main_entry.public_port != null) result.public_port = main_entry.public_port;
+if (main_entry.method) result.method = main_entry.method;
+if (main_entry.error) result.error = main_entry.error;
+if (main_entry.socket_error) result.socket_error = main_entry.socket_error;
+
+if (!all_preserved) {
 	fs.writefile('/tmp/maofan-nat.json.new', sprintf('%J', result));
 	fs.rename('/tmp/maofan-nat.json.new', '/tmp/maofan-nat.json');
 }

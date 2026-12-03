@@ -137,7 +137,7 @@ config main 'main'
 	option brand_title ''                                       # 留空自动读取固件名，可自定义如 'MaoWrt'
 	option stun_host 'stun6.gou.fan'                            # STUN 检测服务器
 	option stun_port '3478'
-	option wan 'wan'                                            # 监控的 WAN 接口名
+	option wan 'auto'                                           # WAN 接口：auto（自动识别单/多 WAN）、单接口名或逗号分隔列表如 'wan1,wan2'
 	option collector '1'                                        # 启用后台内存采集器
 	option auto_nat '1'                                         # 启动/断线重连/换 IP/每 12 小时自动测 NAT
 	option interval '3'                                         # 采样间隔（秒）

@@ -2,6 +2,7 @@
 import * as fs from 'fs';
 import { connect } from 'ubus';
 import { cursor } from 'uci';
+import { collect_router_ips } from './wan.uc';
 
 const bus = connect();
 const cfg = cursor();
@@ -102,20 +103,22 @@ for (let lease in (leases?.dhcp_leases ?? [])) {
 	}
 }
 
-let lan = call('network.interface.lan', 'status');
-let wan_iface = cfg.get('maofan', 'main', 'wan') ?? 'wan';
-if (!match(wan_iface, /^[A-Za-z0-9_]{1,32}$/))
-	wan_iface = 'wan';
-let wan = call('network.interface.' + wan_iface, 'status');
+let dump = call('network.interface', 'dump', {});
+let dump_list = type(dump.interface) == 'array' ? dump.interface : [];
+let lan = null;
+for (let item in dump_list) {
+	if (item?.interface == 'lan') {
+		lan = item;
+		break;
+	}
+}
+if (!lan)
+	lan = call('network.interface.lan', 'status');
 
-let router_ips = {};
+let router_ips = collect_router_ips(dump_list);
 for (let a in (lan['ipv4-address'] ?? []))
 	if (a?.address) router_ips[a.address] = true;
-for (let a in (wan['ipv4-address'] ?? []))
-	if (a?.address) router_ips[a.address] = true;
 for (let a in (lan['ipv6-address'] ?? []))
-	if (a?.address) router_ips[a.address] = true;
-for (let a in (wan['ipv6-address'] ?? []))
 	if (a?.address) router_ips[a.address] = true;
 
 for (let line in split(command('ip neigh show 2>/dev/null'), '\n')) {
@@ -240,7 +243,7 @@ for (let line in split(raw_ct, '\n')) {
 		owner_ip = dst_ip;
 		dev = ip_map[dst_ip];
 	}
-	let is_router = !dev && (router_ips[src_ip] || src_ip == '127.0.0.1' || src_ip == '::1');
+	let is_router = !dev && (router_ips[src_ip] || router_ips[dst_ip] || src_ip == '127.0.0.1' || src_ip == '::1');
 	let dev_key = is_router ? '__router__' : (dev ? dev.mac : owner_ip);
 	let dev_name = is_router ? '路由器自身' : (dev ? dev.name : owner_ip);
 	let dev_icon = is_router ? 'router' : (dev ? dev.icon : null);

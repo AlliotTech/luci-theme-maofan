@@ -1037,7 +1037,7 @@ function mount(root, api) {
 		wanCustomInput.type = 'text';
 		wanCustomInput.placeholder = '例如：wan1,wan2 或 eth0 对应接口名';
 		wanCustomInput.style.display = 'none';
-		var wanHint = el('p', 'mf-set-hint', '默认自动识别单/多 WAN，旁路由无 WAN 时自动回退到 LAN；也可手动指定监控接口。');
+		var wanHint = el('p', 'mf-set-hint', '自动识别单/多 WAN，旁路由自动回退到 LAN，也可手动指定接口。');
 
 		wanSelect.onchange = function() {
 			wanCustomInput.style.display = wanSelect.value === '__custom__' ? '' : 'none';

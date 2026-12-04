@@ -138,6 +138,7 @@ python3 tests/check_packages.py
 config main 'main'
 	option brand_title ''                                       # 留空自动读取固件名，可自定义如 'MaoWrt'
 	option nav_layout 'side'                                    # 导航栏位置：side（左侧边栏） / top（顶部导航栏）
+	option temp_layout 'grid'                                   # 温度显示方式：grid（双列并排） / stack（纵向对齐）
 	option stun_host 'stun6.gou.fan'                            # STUN 检测服务器
 	option stun_port '3478'
 	option wan 'auto'                                           # 上联接口：auto（自动识别单/多 WAN，旁路由无 WAN 时自动回退到 lan）、单接口名或逗号列表如 'wan1,wan2'

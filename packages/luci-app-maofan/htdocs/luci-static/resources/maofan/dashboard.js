@@ -751,7 +751,7 @@ function mount(root, api) {
 
 	var css = document.createElement('link');
 	css.rel = 'stylesheet';
-	css.href = (typeof L !== 'undefined' ? L.resource() : '/resources') + '/maofan/dashboard.css?v=' + VERSION + '-4';
+	css.href = (typeof L !== 'undefined' ? L.resource() : '/resources') + '/maofan/dashboard.css?v=' + VERSION + '-6';
 	document.head.appendChild(css);
 	root.classList.add('mf-dashboard');
 
@@ -1053,6 +1053,17 @@ function mount(root, api) {
 			navSelect.appendChild(o);
 		});
 
+		var tempSelect = el('select', 'mf-set-input');
+		[
+			['grid', '双列并排（默认，紧凑单行）'],
+			['stack', '纵向对齐（与 CPU / 内存 / 存储等宽对齐）']
+		].forEach(function(opt) {
+			var o = document.createElement('option');
+			o.value = opt[0];
+			o.textContent = opt[1];
+			tempSelect.appendChild(o);
+		});
+
 		var brandInput = el('input', 'mf-set-input');
 		brandInput.type = 'text';
 		brandInput.maxLength = 48;
@@ -1091,6 +1102,7 @@ function mount(root, api) {
 		var body = add(el('div', 'mf-upd-body mf-set-body'), [
 			makeField('监控上联接口', [wanSelect, wanCustomInput, wanHint]),
 			makeField('导航栏位置', [navSelect]),
+			makeField('温度显示方式', [tempSelect]),
 			makeField('自定义品牌标题', [brandInput]),
 			makeField('登录页壁纸模式', [wpSelect]),
 			updLabel,
@@ -1188,6 +1200,7 @@ function mount(root, api) {
 				var res = await api.settingsSave({
 					wan: wanVal,
 					nav_layout: navSelect.value === 'top' ? 'top' : 'side',
+					temp_layout: tempSelect.value === 'stack' ? 'stack' : 'grid',
 					brand_title: String(brandInput.value || '').trim(),
 					wallpaper_mode: wpSelect.value || 'bing',
 					update_check: !!updCheck.checked
@@ -1196,6 +1209,8 @@ function mount(root, api) {
 					throw Error((res && res.error) || '保存失败');
 				setMsg('已保存并生效' + (res.restarted ? '，正在重新采集上联数据…' : ''), false);
 				if (res.settings) {
+					if (latest && latest.settings)
+						latest.settings.temp_layout = res.settings.temp_layout;
 					if (res.settings.nav_layout === 'top') {
 						document.documentElement.setAttribute('data-nav', 'top');
 						document.querySelectorAll('#topmenu li.mf-branch.mf-open').forEach(function(b) {
@@ -1209,6 +1224,8 @@ function mount(root, api) {
 							setText(n, res.settings.brand_title);
 						});
 					}
+					if (latest)
+						updateView(latest);
 				}
 				selectedWanName = null;
 				needHistory = true;
@@ -1229,6 +1246,7 @@ function mount(root, api) {
 				var st = (latest && latest.settings) || {};
 				populateWanOptions(st.wan || 'auto', st.interfaces || []);
 				navSelect.value = st.nav_layout === 'top' ? 'top' : 'side';
+				tempSelect.value = st.temp_layout === 'stack' ? 'stack' : 'grid';
 				brandInput.value = st.brand_title || '';
 				var wm = st.wallpaper_mode || 'bing';
 				wpSelect.value = (wm === 'local' || wm === 'gradient') ? wm : 'bing';
@@ -2511,6 +2529,18 @@ function mount(root, api) {
 		}
 		setText(ui.cpuSpecEl, cpuSpecParts.join(' · ') || '—');
 
+		function formatUsedTotal(used, total) {
+			if (used == null || total == null)
+				return '—';
+			var uStr = core.bytes(used);
+			var tStr = core.bytes(total);
+			var um = /^([0-9.]+)\s*(\S+)$/.exec(uStr);
+			var tm = /^([0-9.]+)\s*(\S+)$/.exec(tStr);
+			if (um && tm && um[2] === tm[2])
+				return um[1] + ' / ' + tm[1] + ' ' + tm[2];
+			return uStr + ' / ' + tStr;
+		}
+
 		var memory = s.memory || {};
 		var memAvail = memory.available == null ? memory.free : memory.available;
 		var memUsedBytes = memory.total && memAvail != null ? Math.max(0, memory.total - memAvail) : null;
@@ -2518,47 +2548,68 @@ function mount(root, api) {
 		setText(ui.memPctEl, memPct == null ? '—' : memPct.toFixed(0) + '%');
 		ui.memBarFill.style.width = memPct == null ? '0%' : Math.min(100, memPct).toFixed(1) + '%';
 		ui.memBarFill.className = 'mf-bar-fill ' + (memPct >= 85 ? 'mf-bar-danger' : (memPct >= 70 ? 'mf-bar-warn' : 'mf-bar-down'));
-		setText(ui.memDetailEl, memUsedBytes != null ? (core.bytes(memUsedBytes) + ' / ' + core.bytes(memory.total)) : '—');
+		setText(ui.memDetailEl, formatUsedTotal(memUsedBytes, memory.total));
+		if (memUsedBytes != null && memory.total)
+			ui.memDetailEl.title = '已用 ' + core.bytes(memUsedBytes) + ' · 可用 ' + core.bytes(memAvail) + ' · 总计 ' + core.bytes(memory.total);
 
 		var storage = s.storage;
 		var availBytes = storage ? storage.bavail * storage.frsize : null;
 		var totalBytes = (storage && storage.btotal) ? storage.btotal * storage.frsize : null;
+		var usedStorageBytes = (totalBytes != null && availBytes != null) ? Math.max(0, totalBytes - availBytes) : null;
 		var storageLow = availBytes != null && availBytes < 2 * 1048576;
-		var usedStoragePct = (totalBytes && availBytes != null)
-			? Math.min(100, Math.max(2, ((totalBytes - availBytes) / totalBytes) * 100))
+		var usedStoragePct = (totalBytes && usedStorageBytes != null)
+			? Math.min(100, Math.max(2, (usedStorageBytes / totalBytes) * 100))
 			: null;
 		setText(ui.storagePctEl, usedStoragePct != null ? usedStoragePct.toFixed(0) + '%' : '—');
 		ui.storageFill.style.width = usedStoragePct != null ? usedStoragePct.toFixed(1) + '%' : '0%';
 		ui.storageFill.className = 'mf-bar-fill ' + (storageLow ? 'mf-bar-danger' : (usedStoragePct >= 80 ? 'mf-bar-warn' : 'mf-bar-down'));
-		setText(ui.storageValEl, availBytes != null ? ('剩余 ' + core.bytes(availBytes) + (storageLow ? ' (偏低)' : '')) : '—');
+		var storageText = (usedStorageBytes != null && totalBytes)
+			? (formatUsedTotal(usedStorageBytes, totalBytes) + (storageLow ? ' (空间不足)' : ''))
+			: (availBytes != null ? ('剩余 ' + core.bytes(availBytes)) : '—');
+		setText(ui.storageValEl, storageText);
 		ui.storageValEl.className = 'mf-note mf-hw-right' + (storageLow ? ' is-warn' : '');
+		if (usedStorageBytes != null && totalBytes)
+			ui.storageValEl.title = '已用 ' + core.bytes(usedStorageBytes) + ' · 剩余 ' + core.bytes(availBytes) + ' · 总计 ' + core.bytes(totalBytes);
 
-		// Single-column stacked temperature gauges for direct visual comparison
+		// Temperature display: 'grid' (default classic 2-col) or 'stack' (B-mode aligned with CPU/Mem/Storage)
+		var tempLayout = (s.settings && s.settings.temp_layout === 'stack') ? 'stack' : 'grid';
 		var temps = s.temperatures || { cpu: s.temperature, wifi: null, wifi_details: [] };
 		var tempNodes = [];
-		function makeTempGauge(label, val, tip) {
+		function makeTempGauge(gridLabel, stackLabel, val, tip) {
 			var lvl = val >= 75 ? 'danger' : (val >= 62 ? 'warn' : 'ok');
 			var pct = Math.max(8, Math.min(100, ((val - 20) / 70) * 100));
 			var fill = el('div', 'mf-temp-fill');
 			fill.style.clipPath = 'inset(0 ' + (100 - pct).toFixed(1) + '% 0 0 round 999px)';
-			var gauge = add(el('div', 'mf-temp-gauge tone-' + lvl), [
-				el('span', 'mf-temp-k', label),
-				add(el('div', 'mf-temp-track'), [fill]),
-				el('strong', 'mf-temp-v', val.toFixed(1) + '℃')
-			]);
+			var gauge;
+			if (tempLayout === 'stack') {
+				gauge = add(el('div', 'mf-temp-gauge tone-' + lvl), [
+					el('strong', 'mf-temp-v', val.toFixed(1) + '℃'),
+					add(el('div', 'mf-temp-track'), [fill]),
+					el('span', 'mf-temp-k', stackLabel)
+				]);
+			} else {
+				gauge = add(el('div', 'mf-temp-gauge tone-' + lvl), [
+					add(el('div', 'mf-temp-g-head'), [
+						el('span', 'mf-temp-k', gridLabel),
+						el('strong', 'mf-temp-v', val.toFixed(1) + '℃')
+					]),
+					add(el('div', 'mf-temp-track'), [fill])
+				]);
+			}
 			if (tip) gauge.title = tip;
 			return gauge;
 		}
 		if (temps.cpu != null)
-			tempNodes.push(makeTempGauge('CPU', temps.cpu, 'CPU 传感器温度（健康区间 < 62℃）'));
+			tempNodes.push(makeTempGauge('CPU', 'CPU 核心', temps.cpu, 'CPU 传感器温度（健康区间 < 62℃）'));
 		if (temps.wifi != null) {
 			var wTip = (temps.wifi_details || []).map(function(d) {
 				return d.band + ': ' + d.temp + '℃';
 			}).join(' · ');
-			tempNodes.push(makeTempGauge('Wi-Fi', temps.wifi, (wTip ? (wTip + ' · ') : '') + '无线射频芯片温度'));
+			tempNodes.push(makeTempGauge('Wi-Fi', 'Wi-Fi 射频', temps.wifi, (wTip ? (wTip + ' · ') : '') + '无线射频芯片温度'));
 		}
 		if (!tempNodes.length)
 			tempNodes.push(el('span', 'mf-note', '此设备未提供温度'));
+		ui.tempGrid.className = 'mf-temp-grid' + (tempLayout === 'stack' ? ' is-stack' : (tempNodes.length <= 1 ? ' is-single' : ''));
 		ui.tempGrid.replaceChildren.apply(ui.tempGrid, tempNodes);
 
 		// 3-column Acceleration, Congestion Control & FullCone status tiles (hw=green, sw/sfe=yellow, off=dashed gray)

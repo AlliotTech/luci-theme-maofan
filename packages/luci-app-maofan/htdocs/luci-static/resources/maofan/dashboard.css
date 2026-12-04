@@ -2738,7 +2738,7 @@ html[data-darkmode="true"] .mf-dot.is-down {
 /* Strict 4-column alignment for CPU / Memory / Storage rows */
 .mf-hw-metric-grid {
 	display: grid;
-	grid-template-columns: 38px 38px minmax(64px, 1fr) 124px;
+	grid-template-columns: 38px 48px minmax(64px, 1fr) 114px;
 	align-items: center;
 	gap: 10px;
 }
@@ -3056,32 +3056,41 @@ html[data-darkmode="true"] .mf-dot.is-down {
 	color: var(--mf-warn-fg);
 }
 
-/* Single-column stacked temperature gauges aligned with CPU/Memory/Storage */
+/* Temperature gauges: classic 2-col ('grid', default) and aligned B-mode ('stack') */
 .mf-hw-temp-grid {
 	display: grid;
 	grid-template-columns: 38px minmax(0, 1fr);
-	align-items: start;
+	align-items: center;
 	gap: 10px;
 }
 
 .mf-hw-temp-grid .mf-hw-label {
 	min-width: 0;
-	padding-top: 2px;
 }
 
 .mf-temp-grid {
 	display: grid;
-	grid-template-columns: minmax(0, 1fr);
-	gap: 8px;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 12px;
 	min-width: 0;
 }
 
+.mf-temp-grid.is-single {
+	grid-template-columns: minmax(0, 1fr);
+}
+
 .mf-temp-gauge {
-	display: grid;
-	grid-template-columns: 38px minmax(0, 1fr) 48px;
-	align-items: center;
-	gap: 10px;
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
 	min-width: 0;
+}
+
+.mf-temp-g-head {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 6px;
 }
 
 .mf-temp-k {
@@ -3095,9 +3104,32 @@ html[data-darkmode="true"] .mf-dot.is-down {
 	font-size: 12px;
 	font-weight: 700;
 	color: var(--mf-ink);
-	text-align: right;
 	font-variant-numeric: tabular-nums;
 	white-space: nowrap;
+}
+
+/* B-mode stacked alignment matching .mf-hw-metric-grid (48px value + 1fr bar + 114px right note) */
+.mf-temp-grid.is-stack {
+	grid-template-columns: minmax(0, 1fr);
+	gap: 8px;
+}
+
+.mf-temp-grid.is-stack .mf-temp-gauge {
+	display: grid;
+	grid-template-columns: 48px minmax(64px, 1fr) 114px;
+	align-items: center;
+	gap: 10px;
+}
+
+.mf-temp-grid.is-stack .mf-temp-v {
+	font-size: 13px;
+	text-align: right;
+}
+
+.mf-temp-grid.is-stack .mf-temp-k {
+	font-size: 11px;
+	text-align: right;
+	font-weight: 400;
 }
 
 .mf-temp-gauge.tone-warn .mf-temp-v {
@@ -3403,18 +3435,26 @@ html[data-darkmode="true"] .mf-dot.is-down {
 		font-size: 11px;
 	}
 
-	/* Router hardware status: avoid memory text clipping & keep 2-col temp / 3-col tiles compact */
+	/* Router hardware status: avoid memory text clipping & align 5 rows cleanly on mobile */
 	.mf-hw-metric-grid {
-		grid-template-columns: 32px 34px minmax(42px, 1fr) auto;
+		grid-template-columns: 30px 46px minmax(42px, 1fr) 98px;
+		gap: 6px;
+	}
+	.mf-hw-metric-grid .mf-hw-pct,
+	.mf-temp-grid.is-stack .mf-temp-v {
+		font-size: 12px;
+	}
+	.mf-hw-temp-grid {
+		grid-template-columns: 30px minmax(0, 1fr);
+		gap: 6px;
+	}
+	.mf-temp-grid.is-stack .mf-temp-gauge {
+		grid-template-columns: 46px minmax(42px, 1fr) 98px;
 		gap: 6px;
 	}
 	.mf-hw-right {
-		max-width: 124px;
+		max-width: 98px;
 		font-size: 11px;
-	}
-	.mf-hw-temp-grid {
-		grid-template-columns: 32px minmax(0, 1fr);
-		gap: 6px;
 	}
 	.mf-temp-grid {
 		gap: 8px;

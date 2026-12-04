@@ -51,6 +51,11 @@ let nav_layout = lc(trim('' + (req.nav_layout ?? 'side')));
 if (nav_layout != 'top')
 	nav_layout = 'side';
 
+// Validate temp_layout ('grid' or 'stack')
+let temp_layout = lc(trim('' + (req.temp_layout ?? 'grid')));
+if (temp_layout != 'stack')
+	temp_layout = 'grid';
+
 // Validate brand_title (plain text, max 32 chars, no control chars)
 let raw_brand = trim('' + (req.brand_title ?? ''));
 raw_brand = replace(raw_brand, /[\r\n\t<>]/g, '');
@@ -74,6 +79,7 @@ if (!cfg.get('maofan', 'main'))
 
 cfg.set('maofan', 'main', 'wan', wan_val);
 cfg.set('maofan', 'main', 'nav_layout', nav_layout);
+cfg.set('maofan', 'main', 'temp_layout', temp_layout);
 cfg.set('maofan', 'main', 'brand_title', raw_brand);
 cfg.set('maofan', 'main', 'wallpaper_mode', wp_mode);
 cfg.set('maofan', 'main', 'update_check', upd_val);
@@ -96,6 +102,7 @@ reply({
 	settings: {
 		wan: wan_val,
 		nav_layout: nav_layout,
+		temp_layout: temp_layout,
 		brand_title: raw_brand,
 		wallpaper_mode: wp_mode,
 		update_check: upd_val == '1'

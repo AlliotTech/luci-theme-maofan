@@ -6,7 +6,7 @@
 set -eu
 
 REPO="huladabang/luci-theme-maofan"
-DEFAULT_VER="1.0.0"
+DEFAULT_VER="1.1.0"
 DEFAULT_REL="r1"
 META_URL="https://mao.fan/openwrt/theme/latest.json"
 API_URL="https://api.github.com/repos/${REPO}/releases/latest"
@@ -35,7 +35,7 @@ MaoFan（猫点饭）OpenWrt 主题与仪表盘一键安装脚本
   sh install.sh [选项]
 
 选项:
-  --version <版本>   安装指定版本（例如 1.0.0，默认自动检测最新版）
+  --version <版本>   安装指定版本（例如 1.1.0，默认自动检测最新版）
   --mirror <前缀>    指定 GitHub 下载镜像前缀（例如 https://ghfast.top/）
   --no-enable        仅安装/升级，不自动切换当前 LuCI 主题
   --uninstall        卸载 MaoFan 三件套并恢复默认主题（不改动网络配置）

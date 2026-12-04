@@ -1,6 +1,6 @@
 include $(TOPDIR)/rules.mk
 PKG_NAME:=luci-theme-maofan
-PKG_VERSION:=1.0.0
+PKG_VERSION:=1.1.0
 PKG_RELEASE:=1
 PKG_LICENSE:=Apache-2.0
 PKGARCH:=all
@@ -38,7 +38,13 @@ define Package/luci-theme-maofan/postrm
 [ -n "$$IPKG_INSTROOT" ] && exit 0
 [ "$$1" = upgrade ] && exit 0
 uci -q delete luci.themes.Maofan
-[ "$$(uci -q get luci.main.mediaurlbase)" != /luci-static/maofan ] || uci set luci.main.mediaurlbase=/luci-static/bootstrap
+[ "$$(uci -q get luci.main.mediaurlbase)" != /luci-static/maofan ] || {
+	if [ -d /www/luci-static/bootstrap ]; then
+		uci set luci.main.mediaurlbase=/luci-static/bootstrap
+	elif [ -d /www/luci-static/argon ]; then
+		uci set luci.main.mediaurlbase=/luci-static/argon
+	fi
+}
 uci commit luci
 exit 0
 endef

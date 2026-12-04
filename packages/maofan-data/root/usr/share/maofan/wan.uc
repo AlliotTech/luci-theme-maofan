@@ -233,6 +233,43 @@ function is_v6_companion(st, candidate_set, by_name) {
 	return false;
 }
 
+function is_aux_wan_member(st, active_uplinks) {
+	if (!st || !st.interface)
+		return false;
+	let name = lc(st.interface);
+	let proto = lc(st.proto ?? '');
+	// Pure L2 / unmanaged interfaces (e.g. IPTV VLAN) are never Internet uplinks
+	if (proto == 'none')
+		return true;
+
+	let has_def = has_default_route(st);
+	let is_dial = (proto == 'pppoe' || proto == 'wwan' || proto == 'qmi' || proto == 'mbim' || proto == 'ncm' || proto == '3g' || proto == 'lte');
+	if (has_def || is_dial)
+		return false;
+
+	// If another real uplink exists, filter out common modem-access / IPTV / management helper interfaces
+	if (length(active_uplinks) > 0) {
+		if (match(name, /^(modem|ont|iptv|itv|tr069|voip|mgmt|bridge|guest)/))
+			return true;
+		// Same underlying physical NIC as an active PPPoE/routed WAN (classic optical-modem admin interface on eth1)
+		let my_l3 = st.l3_device;
+		let my_dev = st.device;
+		for (let u in active_uplinks) {
+			if (u.interface == st.interface)
+				continue;
+			let u_dev = u.device;
+			let u_phys = strip_vlan(u_dev);
+			if ((type(my_l3) == 'string' && length(my_l3) && (my_l3 == u_dev || my_l3 == u_phys)) ||
+				(type(my_dev) == 'string' && length(my_dev) && (my_dev == u_dev || strip_vlan(my_dev) == u_phys)))
+				return true;
+		}
+		// Online interface in wan zone with no default route (e.g. defaultroute='0' helper) when a routed WAN exists
+		if (st.up && !has_def)
+			return true;
+	}
+	return false;
+}
+
 function compare_natural(a, b) {
 	let ma = match(a, /^([^0-9]*)([0-9]+)$/);
 	let mb = match(b, /^([^0-9]*)([0-9]+)$/);
@@ -336,13 +373,29 @@ function resolve_wans(cfg_wan, dump_list, fw_zones, opts) {
 	for (let n in raw_candidates)
 		cand_set[n] = true;
 
-	let auto_names = [];
+	let non_v6_names = [];
 	for (let n in raw_candidates) {
 		if (!is_v6_companion(by_name[n], cand_set, by_name))
+			push(non_v6_names, n);
+	}
+	if (!length(non_v6_names) && length(raw_candidates))
+		non_v6_names = raw_candidates;
+
+	let active_uplinks = [];
+	for (let n in non_v6_names) {
+		let st = by_name[n];
+		let proto = lc(st?.proto ?? '');
+		if (st && (has_default_route(st) || proto == 'pppoe' || proto == 'wwan' || proto == 'qmi' || proto == 'mbim' || proto == 'lte'))
+			push(active_uplinks, st);
+	}
+
+	let auto_names = [];
+	for (let n in non_v6_names) {
+		if (!is_aux_wan_member(by_name[n], active_uplinks))
 			push(auto_names, n);
 	}
-	if (!length(auto_names) && length(raw_candidates))
-		auto_names = raw_candidates;
+	if (!length(auto_names) && length(non_v6_names))
+		auto_names = non_v6_names;
 
 	let parsed = parse_wan_config(cfg_wan);
 	let explicit_lan = (parsed.mode == 'explicit' && length(parsed.names) == 1 && parsed.names[0] == 'lan');

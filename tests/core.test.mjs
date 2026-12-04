@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 // Run with `node --test tests/core.test.mjs` after running `python3 scripts/check-js.py`.
 import core from './core-runtime.mjs';
 
-for (const ip of ['8.8.8.8', '1.15.12.228', '171.113.187.119'])
+for (const ip of ['8.8.8.8', '1.1.1.1', '223.5.5.5'])
 	assert.equal(core.public4(ip), true, ip);
 
 for (const ip of [

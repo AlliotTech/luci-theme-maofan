@@ -38,7 +38,7 @@ jobs:
         run: |
           mkdir -p release-assets
           CFLAGS="-Os -s -static -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections"
-          SRC="tools/maofan-stun/maofan-stun.c"
+          SRC="packages/maofan-stun/src/maofan-stun.c"
 
           zig cc -target aarch64-linux-musl   $CFLAGS "$SRC" -o release-assets/maofan-stun-linux-arm64
           zig cc -target x86_64-linux-musl    $CFLAGS "$SRC" -o release-assets/maofan-stun-linux-amd64

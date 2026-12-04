@@ -9,7 +9,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'dist'
 OUT.mkdir(exist_ok=True)
-VERSION = '1.0.0-r1'
+VERSION = '1.1.0-r1'
 BUILD_MTIME = int(time.time())
 
 DEPS = {
@@ -117,7 +117,10 @@ for pkg, deps in DEPS.items():
 			'[ -n "${IPKG_INSTROOT:-}" ] && exit 0\n'
 			'[ "$1" = upgrade ] && exit 0\n'
 			'uci -q delete luci.themes.Maofan\n'
-			'[ "$(uci -q get luci.main.mediaurlbase)" != /luci-static/maofan ] || uci set luci.main.mediaurlbase=/luci-static/bootstrap\n'
+			'if [ "$(uci -q get luci.main.mediaurlbase)" = /luci-static/maofan ]; then\n'
+			'  if [ -d /www/luci-static/bootstrap ]; then uci set luci.main.mediaurlbase=/luci-static/bootstrap\n'
+			'  elif [ -d /www/luci-static/argon ]; then uci set luci.main.mediaurlbase=/luci-static/argon; fi\n'
+			'fi\n'
 			'uci commit luci\n'
 			'exit 0\n'
 		)

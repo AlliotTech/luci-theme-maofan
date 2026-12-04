@@ -3,7 +3,7 @@
 'require maofan.core as core';
 'require maofan.overlays as overlays';
 
-var VERSION = '1.0.0';
+var VERSION = '1.1.0';
 var SVG_NS = 'http://www.w3.org/2000/svg';
 var DEFAULT_VISIBLE_DEVICES = 6;
 
@@ -31,7 +31,8 @@ var ICONS = {
 	disk: 'M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6zM4 15h16M8 17.5h.01',
 	check: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8.5 12.5l2.3 2.3 4.7-4.8',
 	alert: 'M12 3L2.5 19.5h19L12 3zM12 9.5v4.5M12 17h.01',
-	info: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v5M12 8h.01'
+	info: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v5M12 8h.01',
+	settings: 'M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zM19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z'
 };
 
 function el(tag, cls, text) {
@@ -235,7 +236,7 @@ function createPortSvg(media) {
 }
 
 function createSparkline(values, colorVar) {
-	var w = 48, h = 16;
+	var w = 68, h = 18;
 	var svg = svgNode('svg', { viewBox: '0 0 ' + w + ' ' + h, 'aria-hidden': 'true', class: 'mf-spark' });
 	var pts = (values || []).filter(function(v) { return v != null && Number.isFinite(v); });
 	if (pts.length < 2) {
@@ -731,11 +732,12 @@ function mount(root, api) {
 	var deviceDrawer = null;
 	var updateChecked = false;
 	var updateModal = null;
+	var settingsModal = null;
 	var latestUpdateInfo = null;
 
 	var css = document.createElement('link');
 	css.rel = 'stylesheet';
-	css.href = (typeof L !== 'undefined' ? L.resource() : '/resources') + '/maofan/dashboard.css?v=' + VERSION + '-2';
+	css.href = (typeof L !== 'undefined' ? L.resource() : '/resources') + '/maofan/dashboard.css?v=' + VERSION + '-1';
 	document.head.appendChild(css);
 	root.classList.add('mf-dashboard');
 
@@ -747,7 +749,9 @@ function mount(root, api) {
 
 	function onKeyDown(ev) {
 		if (ev.key === 'Escape') {
-			if (updateModal && updateModal.isOpen())
+			if (settingsModal && settingsModal.isOpen())
+				settingsModal.close();
+			else if (updateModal && updateModal.isOpen())
 				updateModal.close();
 			else if (connModal && connModal.isOpen())
 				connModal.close();
@@ -773,6 +777,8 @@ function mount(root, api) {
 		observer.disconnect();
 		document.removeEventListener('visibilitychange', onVisibilityChange);
 		document.removeEventListener('keydown', onKeyDown);
+		if (settingsModal)
+			settingsModal.close();
 		if (updateModal)
 			updateModal.close();
 		if (connModal)
@@ -980,6 +986,220 @@ function mount(root, api) {
 		};
 	}
 
+	function createSettingsModal() {
+		var openState = false;
+		var saving = false;
+		var backdrop = el('div', 'mf-overlay-backdrop mf-modal-backdrop');
+		backdrop.style.display = 'none';
+		var modal = el('div', 'mf-modal mf-update-modal mf-set-modal');
+		modal.setAttribute('role', 'dialog');
+		modal.setAttribute('aria-modal', 'true');
+		modal.setAttribute('aria-label', 'MaoFan 主题与仪表盘设置');
+
+		var closeBtn = el('button', 'mf-icon-btn');
+		closeBtn.type = 'button';
+		closeBtn.setAttribute('aria-label', '关闭');
+		closeBtn.appendChild(icon('close', 'mf-ico'));
+		var head = add(el('div', 'mf-modal-head'), [
+			add(el('div', 'mf-modal-title-wrap'), [
+				icon('settings', 'mf-ico'),
+				el('h3', '', 'MaoFan 主题与仪表盘设置')
+			]),
+			closeBtn
+		]);
+
+		var wanSelect = el('select', 'mf-set-input');
+		var wanCustomInput = el('input', 'mf-set-input mf-set-sub-input');
+		wanCustomInput.type = 'text';
+		wanCustomInput.placeholder = '例如：wan1,wan2 或 eth0 对应接口名';
+		wanCustomInput.style.display = 'none';
+		var wanHint = el('p', 'mf-set-hint', '默认自动识别单/多 WAN，旁路由无 WAN 时自动回退到 LAN；也可手动指定监控接口。');
+
+		wanSelect.onchange = function() {
+			wanCustomInput.style.display = wanSelect.value === '__custom__' ? '' : 'none';
+		};
+
+		var brandInput = el('input', 'mf-set-input');
+		brandInput.type = 'text';
+		brandInput.maxLength = 48;
+		brandInput.placeholder = '留空自动读取系统固件名（如 OpenWrt / ImmortalWrt）';
+
+		var wpSelect = el('select', 'mf-set-input');
+		[
+			['bing', '必应每日 1080P 风景（默认）'],
+			['local', '本地目录轮播（/www/luci-static/maofan/background/）'],
+			['gradient', '内置纯流体渐变（零网络请求）']
+		].forEach(function(opt) {
+			var o = document.createElement('option');
+			o.value = opt[0];
+			o.textContent = opt[1];
+			wpSelect.appendChild(o);
+		});
+
+		var updCheck = document.createElement('input');
+		updCheck.type = 'checkbox';
+		updCheck.className = 'mf-set-checkbox';
+		var updLabel = add(el('label', 'mf-set-check-row'), [
+			updCheck,
+			el('span', '', '开启静默版本更新提醒（每 24 小时检查一次）')
+		]);
+
+		var msgEl = el('div', 'mf-set-msg', '');
+		msgEl.style.display = 'none';
+
+		function makeField(title, nodes) {
+			var f = el('div', 'mf-set-field');
+			f.appendChild(el('label', 'mf-set-label', title));
+			nodes.forEach(function(n) { f.appendChild(n); });
+			return f;
+		}
+
+		var body = add(el('div', 'mf-upd-body mf-set-body'), [
+			makeField('监控上联接口', [wanSelect, wanCustomInput, wanHint]),
+			makeField('自定义品牌标题', [brandInput]),
+			makeField('登录页壁纸模式', [wpSelect]),
+			updLabel,
+			msgEl
+		]);
+
+		var cancelBtn = el('button', 'mf-btn mf-btn-sm', '取消');
+		cancelBtn.type = 'button';
+		var saveBtn = el('button', 'mf-btn mf-btn-sm mf-primary', '保存并应用');
+		saveBtn.type = 'button';
+		var foot = add(el('div', 'mf-upd-foot'), [cancelBtn, saveBtn]);
+
+		add(modal, [head, body, foot]);
+		backdrop.appendChild(modal);
+		root.appendChild(backdrop);
+
+		function close() {
+			if (!openState)
+				return;
+			openState = false;
+			backdrop.classList.remove('is-open');
+			setTimeout(function() {
+				if (!openState)
+					backdrop.style.display = 'none';
+			}, 180);
+		}
+
+		function populateWanOptions(curWan, ifaces) {
+			wanSelect.replaceChildren();
+			var known = {};
+			function addOpt(val, label) {
+				if (known[val])
+					return;
+				known[val] = true;
+				var o = document.createElement('option');
+				o.value = val;
+				o.textContent = label;
+				wanSelect.appendChild(o);
+			}
+			addOpt('auto', '自动识别（推荐：支持单/多 WAN 与旁路由）');
+			(ifaces || []).forEach(function(it) {
+				if (!it || !it.name)
+					return;
+				var meta = [];
+				if (it.proto) meta.push(formatWanProto(it.proto));
+				meta.push(it.up ? '在线' : '未连接');
+				var suffix = it.name === 'lan' ? '（旁路由模式 · ' + meta.join(' / ') + '）' : ('（' + meta.join(' / ') + '）');
+				addOpt(it.name, it.name + ' ' + suffix);
+			});
+			addOpt('lan', 'lan（强制旁路由模式）');
+			addOpt('__custom__', '自定义多接口列表（如 wan1,wan2）…');
+
+			var val = String(curWan || 'auto').trim() || 'auto';
+			if (known[val] && val !== '__custom__') {
+				wanSelect.value = val;
+				wanCustomInput.value = '';
+				wanCustomInput.style.display = 'none';
+			} else {
+				wanSelect.value = '__custom__';
+				wanCustomInput.value = val;
+				wanCustomInput.style.display = '';
+			}
+		}
+
+		function setMsg(text, isErr) {
+			if (!text) {
+				msgEl.style.display = 'none';
+				return;
+			}
+			msgEl.className = 'mf-set-msg ' + (isErr ? 'is-err' : 'is-ok');
+			setText(msgEl, text);
+			msgEl.style.display = '';
+		}
+
+		closeBtn.onclick = close;
+		cancelBtn.onclick = close;
+		backdrop.onclick = function(ev) {
+			if (ev.target === backdrop)
+				close();
+		};
+
+		saveBtn.onclick = async function() {
+			if (saving || !api.settingsSave)
+				return;
+			var wanVal = wanSelect.value === '__custom__'
+				? String(wanCustomInput.value || '').trim()
+				: wanSelect.value;
+			if (!wanVal)
+				wanVal = 'auto';
+			saving = true;
+			saveBtn.disabled = true;
+			setText(saveBtn, '保存中…');
+			setMsg('', false);
+			try {
+				var res = await api.settingsSave({
+					wan: wanVal,
+					brand_title: String(brandInput.value || '').trim(),
+					wallpaper_mode: wpSelect.value || 'bing',
+					update_check: !!updCheck.checked
+				});
+				if (!res || res.ok === false)
+					throw Error((res && res.error) || '保存失败');
+				setMsg('已保存并生效' + (res.restarted ? '，正在重新采集上联数据…' : ''), false);
+				if (res.settings && typeof res.settings.brand_title === 'string' && res.settings.brand_title) {
+					document.querySelectorAll('a.brand').forEach(function(a) {
+						var firstText = Array.from(a.childNodes).find(function(n) { return n.nodeType === 3 && n.textContent.trim(); });
+						if (firstText)
+							firstText.textContent = res.settings.brand_title + ' ';
+					});
+				}
+				selectedWanName = null;
+				needHistory = true;
+				samples = [];
+				schedule(300);
+				setTimeout(close, 700);
+			} catch (e) {
+				setMsg('保存失败：' + (e.message || e), true);
+			} finally {
+				saving = false;
+				saveBtn.disabled = false;
+				setText(saveBtn, '保存并应用');
+			}
+		};
+
+		return {
+			open: function() {
+				var st = (latest && latest.settings) || {};
+				populateWanOptions(st.wan || 'auto', st.interfaces || []);
+				brandInput.value = st.brand_title || '';
+				var wm = st.wallpaper_mode || 'bing';
+				wpSelect.value = (wm === 'local' || wm === 'gradient') ? wm : 'bing';
+				updCheck.checked = st.update_check !== false;
+				setMsg('', false);
+				openState = true;
+				backdrop.style.display = 'flex';
+				requestAnimationFrame(function() {
+					backdrop.classList.add('is-open');
+				});
+			},
+			close: close,
+			isOpen: function() { return openState; }
+		};
+	}
+
 	function applyUpdateInfo(info) {
 		if (!info || !ui || !ui.updatePill)
 			return;
@@ -1084,6 +1304,11 @@ function mount(root, api) {
 				updateModal.open(latestUpdateInfo);
 		};
 		var topLeft = add(el('div', 'mf-top-left'), [modelEl, updatePill]);
+		var settingsBtn = button('设置', function() {
+			if (settingsModal)
+				settingsModal.open();
+		}, 'mf-btn mf-settings-btn', 'settings');
+		settingsBtn.title = '配置监控接口、品牌标题与登录壁纸';
 		var rebootBtn = button('重启路由器', async function() {
 			try {
 				await api.reboot();
@@ -1093,7 +1318,8 @@ function mount(root, api) {
 					updateView(latest);
 			}
 		}, 'mf-btn mf-primary mf-reboot-btn', 'reboot');
-		var top = add(el('div', 'mf-top'), [topLeft, rebootBtn]);
+		var topActions = add(el('div', 'mf-top-actions'), [settingsBtn, rebootBtn]);
+		var top = add(el('div', 'mf-top'), [topLeft, topActions]);
 
 		// Status banner
 		var statusDot = el('span', 'mf-pulse-dot');
@@ -1461,6 +1687,7 @@ function mount(root, api) {
 			guessIcon: guessDeviceIcon
 		};
 		updateModal = createUpdateModal();
+		settingsModal = createSettingsModal();
 		connModal = overlays.createConnectionsModal(root, api, overlayHelpers);
 		deviceDrawer = overlays.createDeviceDrawer(root, api, overlayHelpers, {
 			onViewConnections: function(target) {
@@ -1636,7 +1863,7 @@ function mount(root, api) {
 		};
 	}
 
-	function updateDevicesTable(list, isOfflineTab, nowSec) {
+	function updateDevicesTable(list, isOfflineTab, nowSec, accountingAvailable) {
 		latestDeviceList = list;
 		var tbody = ui.tableBody;
 		var limit = showAllDevices ? list.length : DEFAULT_VISIBLE_DEVICES;
@@ -1700,7 +1927,8 @@ function mount(root, api) {
 			}
 
 			var showT = trafficPeriodMode === 'today' ? d.todayT : d.t;
-			setText(entry.totalTd, showT ? core.bytes(showT.rx + showT.tx) : '0 KB');
+			var hasTraffic = showT && (accountingAvailable || (showT.rx + showT.tx) > 0);
+			setText(entry.totalTd, hasTraffic ? core.bytes(showT.rx + showT.tx) : '—');
 
 			desiredNodes.push(entry.tr);
 		});
@@ -2218,7 +2446,8 @@ function mount(root, api) {
 
 		var isOfflineTab = clientTabMode === 'offline';
 		var activeList = isOfflineTab ? offlineList : onlineList;
-		updateDevicesTable(activeList, isOfflineTab, s.time);
+		var acctAvail = !!(s.accounting && s.accounting.available);
+		updateDevicesTable(activeList, isOfflineTab, s.time, acctAvail);
 		setText(ui.emptyClientsEl, isOfflineTab ? '暂无离线客户端记录' : '暂无在线客户端');
 		ui.emptyClientsEl.style.display = activeList.length ? 'none' : '';
 		ui.nlbwNoticeEl.style.display = (s.accounting && s.accounting.available) ? 'none' : '';
@@ -2265,7 +2494,7 @@ function mount(root, api) {
 		setText(ui.storageValEl, availBytes != null ? ('剩余 ' + core.bytes(availBytes) + (storageLow ? ' (偏低)' : '')) : '—');
 		ui.storageValEl.className = 'mf-note mf-hw-right' + (storageLow ? ' is-warn' : '');
 
-		// Two-segment temperature health gauges aligned with CPU/Memory/Storage label column
+		// Single-column stacked temperature gauges for direct visual comparison
 		var temps = s.temperatures || { cpu: s.temperature, wifi: null, wifi_details: [] };
 		var tempNodes = [];
 		function makeTempGauge(label, val, tip) {
@@ -2274,11 +2503,9 @@ function mount(root, api) {
 			var fill = el('div', 'mf-temp-fill');
 			fill.style.clipPath = 'inset(0 ' + (100 - pct).toFixed(1) + '% 0 0 round 999px)';
 			var gauge = add(el('div', 'mf-temp-gauge tone-' + lvl), [
-				add(el('div', 'mf-temp-g-head'), [
-					el('span', 'mf-temp-k', label),
-					el('strong', 'mf-temp-v', val.toFixed(1) + '℃')
-				]),
-				add(el('div', 'mf-temp-track'), [fill])
+				el('span', 'mf-temp-k', label),
+				add(el('div', 'mf-temp-track'), [fill]),
+				el('strong', 'mf-temp-v', val.toFixed(1) + '℃')
 			]);
 			if (tip) gauge.title = tip;
 			return gauge;
@@ -2293,7 +2520,6 @@ function mount(root, api) {
 		}
 		if (!tempNodes.length)
 			tempNodes.push(el('span', 'mf-note', '此设备未提供温度'));
-		ui.tempGrid.classList.toggle('is-single', tempNodes.length <= 1);
 		ui.tempGrid.replaceChildren.apply(ui.tempGrid, tempNodes);
 
 		// 3-column Acceleration, Congestion Control & FullCone status tiles (hw=green, sw/sfe=yellow, off=dashed gray)

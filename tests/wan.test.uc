@@ -5,6 +5,7 @@ import {
 	extract_gateway,
 	extract_dns,
 	extract_ipv6,
+	parse_kernel_global_ipv6,
 	format_wan_label,
 	resolve_wans,
 	collect_router_ips,
@@ -155,5 +156,72 @@ assert_eq(s2.total_drx, 3000, 'only wan2 delta counted');
 assert_eq(s2.total_rx_rate, 1000, 'only wan2 rate counted');
 assert_eq(s2.per_dev['pppoe-wan1'], null, 'reset dev has no bogus spike');
 assert_eq(s2.next_prev['pppoe-wan1'].rx, 100, 'reset dev baseline updated');
+
+// 11. Empty default wan6 must NOT shadow active PPPoE dynamic wan_6
+let pppoe_v6_dump = [
+	{ interface: 'lan', up: true, l3_device: 'br-lan', device: 'br-lan', 'ipv4-address': [{ address: '192.168.1.1', mask: 24 }], 'ipv6-prefix-assignment': [{ address: 'fd00:1234::', mask: 60 }] },
+	{ interface: 'wan', up: true, l3_device: 'pppoe-wan', device: 'eth0', proto: 'pppoe', 'ipv4-address': [{ address: '100.64.9.9', mask: 32, ptpaddress: '100.64.9.1' }] },
+	{ interface: 'wan6', up: false, device: 'eth0', proto: 'dhcpv6' },
+	{ interface: 'wan_6', up: true, l3_device: 'pppoe-wan', device: '@wan', proto: 'dhcpv6', 'ipv6-address': [{ address: '240e:390:4a10::1', mask: 128 }], 'ipv6-prefix': [{ address: '240e:390:4a10::', mask: 56 }] }
+];
+let r_v6 = resolve_wans('auto', pppoe_v6_dump, [{ name: 'lan', network: ['lan'] }, { name: 'wan', network: ['wan', 'wan6'] }]);
+assert_eq(r_v6.total_count, 1, 'pppoe with wan6+wan_6 counts as single wan');
+assert_eq(r_v6.wans[0].ipv6_addr, '240e:390:4a10::1', 'wan_6 global ipv6 not shadowed by empty wan6');
+assert_eq(r_v6.wans[0].ipv6_prefix, '240e:390:4a10::/56', 'wan_6 global PD picked');
+
+// 12. Kernel SLAAC IPv6 fallback + LAN public PD fallback (rejecting ULA/link-local)
+let k_out = '    inet6 fe80::1/64 scope link\n    inet6 fd12:3456::1/64 scope global\n    inet6 2408:8207:1234::9/64 scope global dynamic mngtmpaddr noprefixroute\n';
+assert_eq(parse_kernel_global_ipv6(k_out), '2408:8207:1234::9', 'parse kernel global v6 skips fe80 & fd00');
+let slaac_dump = [
+	{ interface: 'lan', up: true, l3_device: 'br-lan', 'ipv4-address': [{ address: '192.168.1.1', mask: 24 }], 'ipv6-prefix-assignment': [{ address: '2408:8207:1234::', mask: 60 }, { address: 'fd00::', mask: 60 }] },
+	{ interface: 'wan', up: true, l3_device: 'pppoe-wan', device: 'eth0', proto: 'pppoe', 'ipv4-address': [{ address: '100.64.8.8', mask: 32, ptpaddress: '100.64.8.1' }] }
+];
+let r_slaac = resolve_wans('auto', slaac_dump, [{ name: 'wan', network: ['wan'] }], { kernel_v6: { 'pppoe-wan': '2408:8207:1234::9' } });
+assert_eq(r_slaac.wans[0].ipv6_addr, '2408:8207:1234::9', 'kernel SLAAC addr fallback');
+assert_eq(r_slaac.wans[0].ipv6_prefix, '2408:8207:1234::/60', 'LAN public PD fallback');
+
+// 13. Bypass router (旁路由): WAN down + LAN has IPv4 & default route -> auto switch to LAN
+let bypass_dump = [
+	{ interface: 'lan', up: true, l3_device: 'br-lan', device: 'br-lan', proto: 'static', 'ipv4-address': [{ address: '192.168.1.2', mask: 24 }], route: [{ target: '0.0.0.0', mask: 0, nexthop: '192.168.1.1' }], 'dns-server': ['192.168.1.1'] },
+	{ interface: 'wan', up: false, device: 'eth1', proto: 'dhcp' }
+];
+let r_bypass = resolve_wans('auto', bypass_dump, [{ name: 'lan', network: ['lan'] }, { name: 'wan', network: ['wan'] }]);
+assert_eq(r_bypass.role, 'lan', 'bypass role is lan');
+assert_eq(r_bypass.bypass, true, 'bypass flag is true');
+assert_eq(r_bypass.primary.name, 'lan', 'bypass primary is lan');
+assert_eq(r_bypass.primary.gateway, '192.168.1.1', 'bypass gateway');
+
+// 14. Regular router with WAN down & LAN without gateway must NOT become bypass
+let wan_down_dump = [
+	{ interface: 'lan', up: true, l3_device: 'br-lan', proto: 'static', 'ipv4-address': [{ address: '192.168.1.1', mask: 24 }] },
+	{ interface: 'wan', up: false, device: 'eth1', proto: 'pppoe' }
+];
+let r_down = resolve_wans('auto', wan_down_dump, [{ name: 'lan', network: ['lan'] }, { name: 'wan', network: ['wan'] }]);
+assert_eq(r_down.role, 'wan', 'flapping wan stays wan role');
+assert_eq(r_down.bypass, false, 'flapping wan not bypass');
+assert_eq(r_down.any_up, false, 'flapping wan is down');
+
+// 15. Explicit option wan 'lan' with system gateway fallback
+let r_exp_lan = resolve_wans('lan', wan_down_dump, [{ name: 'lan', network: ['lan'] }], { system_gateway: '192.168.1.254' });
+assert_eq(r_exp_lan.role, 'lan', 'explicit lan role');
+assert_eq(r_exp_lan.bypass, true, 'explicit lan bypass via system gateway');
+assert_eq(r_exp_lan.primary.gateway, '192.168.1.254', 'system gateway fallback');
+
+// 16. Modem-access helper interface in wan firewall zone must NOT trigger false multi-WAN
+let modem_helper_dump = [
+	{ interface: 'lan', up: true, l3_device: 'br-lan', device: 'br-lan', proto: 'static', 'ipv4-address': [{ address: '192.168.1.1', mask: 24 }] },
+	{ interface: 'wan', up: true, l3_device: 'pppoe-wan', device: 'eth1', proto: 'pppoe', metric: 0, 'ipv4-address': [{ address: '203.0.113.10', mask: 32, ptpaddress: '203.0.113.1' }], route: [{ target: '0.0.0.0', mask: 0, nexthop: '203.0.113.1' }] },
+	{ interface: 'modem', up: true, l3_device: 'eth1', device: 'eth1', proto: 'dhcp', metric: 99, 'ipv4-address': [{ address: '192.168.100.2', mask: 24 }], route: [] },
+	{ interface: 'iptv', up: true, l3_device: 'eth1.3039', device: 'eth1.3039', proto: 'none', route: [] }
+];
+let zones_modem = [
+	{ name: 'lan', network: ['lan'] },
+	{ name: 'wan', network: ['wan', 'wan6', 'modem', 'iptv'] }
+];
+for (let cv in ['auto', 'wan']) {
+	let r_mh = resolve_wans(cv, modem_helper_dump, zones_modem);
+	assert_eq(r_mh.total_count, 1, 'modem helper excluded for ' + cv);
+	assert_eq(r_mh.signature, 'wan', 'only real pppoe wan selected for ' + cv);
+}
 
 print('ALL_WAN_UC_TESTS_PASSED\n');

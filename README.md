@@ -49,7 +49,7 @@ sh -c "$(curl -fsSL https://raw.githubusercontent.com/huladabang/luci-theme-maof
 curl -fsSL https://raw.githubusercontent.com/huladabang/luci-theme-maofan/main/install.sh | sh -s -- --no-enable
 
 # 安装指定版本
-curl -fsSL https://raw.githubusercontent.com/huladabang/luci-theme-maofan/main/install.sh | sh -s -- --version 1.0.0
+curl -fsSL https://raw.githubusercontent.com/huladabang/luci-theme-maofan/main/install.sh | sh -s -- --version 1.1.0
 
 # 指定自定义 GitHub 镜像前缀
 MIRROR="https://ghfast.top/" sh -c "$(curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/huladabang/luci-theme-maofan/main/install.sh)"
@@ -91,10 +91,11 @@ uci commit luci
 
 ### 集成到固件源码编译
 
-将本仓库 `packages/` 下的三个目录复制到 OpenWrt 源码树的 `package/maofan/`，在 `make menuconfig` 中勾选：
+将本仓库 `packages/` 下的目录复制到 OpenWrt 源码树的 `package/maofan/`，在 `make menuconfig` 中勾选：
 
 ```text
 CONFIG_PACKAGE_maofan-data=y
+CONFIG_PACKAGE_maofan-stun=y
 CONFIG_PACKAGE_luci-app-maofan=y
 CONFIG_PACKAGE_luci-theme-maofan=y
 CONFIG_PACKAGE_nlbwmon=y

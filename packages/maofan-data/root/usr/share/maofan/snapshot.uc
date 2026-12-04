@@ -1208,6 +1208,21 @@ let response = {
 	update: {
 		enabled: (cfg.get('maofan', 'main', 'update_check') ?? '1') != '0',
 		url: trim(cfg.get('maofan', 'main', 'update_url') ?? '') || 'https://mao.fan/openwrt/theme/latest.json'
+	},
+	settings: {
+		wan: trim('' + (cfg.get('maofan', 'main', 'wan') ?? 'auto')) || 'auto',
+		brand_title: trim('' + (cfg.get('maofan', 'main', 'brand_title') ?? '')),
+		wallpaper_mode: lc(trim('' + (cfg.get('maofan', 'main', 'wallpaper_mode') ?? 'bing'))) || 'bing',
+		update_check: (cfg.get('maofan', 'main', 'update_check') ?? '1') != '0',
+		interfaces: map(
+			filter(wan_info.dump_list ?? [], item => item?.interface && item.interface != 'loopback'),
+			item => ({
+				name: item.interface,
+				up: !!item.up,
+				proto: item.proto ?? null,
+				device: item.l3_device ?? item.device ?? null
+			})
+		)
 	}
 };
 

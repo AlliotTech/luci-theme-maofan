@@ -747,11 +747,12 @@ function mount(root, api) {
 	var updateChecked = false;
 	var updateModal = null;
 	var settingsModal = null;
+	var settingsEpoch = 0;
 	var latestUpdateInfo = null;
 
 	var css = document.createElement('link');
 	css.rel = 'stylesheet';
-	css.href = (typeof L !== 'undefined' ? L.resource() : '/resources') + '/maofan/dashboard.css?v=' + VERSION + '-6';
+	css.href = (typeof L !== 'undefined' ? L.resource() : '/resources') + '/maofan/dashboard.css?v=' + VERSION + '-7';
 	document.head.appendChild(css);
 	root.classList.add('mf-dashboard');
 
@@ -1207,10 +1208,11 @@ function mount(root, api) {
 				});
 				if (!res || res.ok === false)
 					throw Error((res && res.error) || '保存失败');
+				settingsEpoch++;
 				setMsg('已保存并生效' + (res.restarted ? '，正在重新采集上联数据…' : ''), false);
 				if (res.settings) {
-					if (latest && latest.settings)
-						latest.settings.temp_layout = res.settings.temp_layout;
+					if (latest)
+						latest.settings = Object.assign({}, latest.settings || {}, res.settings);
 					if (res.settings.nav_layout === 'top') {
 						document.documentElement.setAttribute('data-nav', 'top');
 						document.querySelectorAll('#topmenu li.mf-branch.mf-open').forEach(function(b) {
@@ -1820,6 +1822,7 @@ function mount(root, api) {
 			toggleMoreBtn: toggleMoreBtn,
 			nlbwNoticeEl: nlbwNoticeEl,
 			rowBottom: rowBottom,
+			hwCard: hwCard,
 			cpuPctEl: cpuPctEl,
 			cpuSegs: cpuSegs,
 			cpuSpecEl: cpuSpecEl,
@@ -2609,6 +2612,7 @@ function mount(root, api) {
 		}
 		if (!tempNodes.length)
 			tempNodes.push(el('span', 'mf-note', '此设备未提供温度'));
+		ui.hwCard.classList.toggle('is-temp-stack', tempLayout === 'stack');
 		ui.tempGrid.className = 'mf-temp-grid' + (tempLayout === 'stack' ? ' is-stack' : (tempNodes.length <= 1 ? ' is-single' : ''));
 		ui.tempGrid.replaceChildren.apply(ui.tempGrid, tempNodes);
 
@@ -2659,9 +2663,12 @@ function mount(root, api) {
 			return;
 		}
 		busy = true;
+		var myEpoch = settingsEpoch;
 		try {
 			var askHistory = needHistory;
 			var s = await api.snapshot(askHistory);
+			if (myEpoch !== settingsEpoch)
+				return;
 			if (!s || !s.board || !s.wan)
 				throw Error('数据接口不可用');
 			errorText = '';
@@ -2677,6 +2684,8 @@ function mount(root, api) {
 			}
 			first = false;
 		} catch (e) {
+			if (myEpoch !== settingsEpoch)
+				return;
 			errorText = '数据更新失败：' + (e.message || e);
 			if (latest) {
 				updateView(latest);
@@ -2685,7 +2694,7 @@ function mount(root, api) {
 			}
 		} finally {
 			busy = false;
-			schedule(3000);
+			schedule(myEpoch !== settingsEpoch ? 80 : 3000);
 		}
 	}
 

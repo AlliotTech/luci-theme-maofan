@@ -2735,10 +2735,12 @@ html[data-darkmode="true"] .mf-dot.is-down {
 	min-width: 0;
 }
 
-/* Strict 4-column alignment for CPU / Memory / Storage rows */
+/* Strict 4-column alignment for CPU / Memory / Storage rows
+   Default 'grid' mode: 36px left-aligned pct so 14%/48%/81% align cleanly with temp CPU left edge
+   B-mode '.is-temp-stack': 48px right-aligned pct matching 52.3℃ right-aligned temperature values */
 .mf-hw-metric-grid {
 	display: grid;
-	grid-template-columns: 38px 48px minmax(64px, 1fr) 114px;
+	grid-template-columns: 38px 36px minmax(64px, 1fr) 114px;
 	align-items: center;
 	gap: 10px;
 }
@@ -2749,8 +2751,16 @@ html[data-darkmode="true"] .mf-dot.is-down {
 
 .mf-hw-metric-grid .mf-hw-pct {
 	min-width: 0;
-	text-align: right;
+	text-align: left;
 	font-size: 13px;
+}
+
+.mf-hw-card.is-temp-stack .mf-hw-metric-grid {
+	grid-template-columns: 38px 48px minmax(64px, 1fr) 114px;
+}
+
+.mf-hw-card.is-temp-stack .mf-hw-metric-grid .mf-hw-pct {
+	text-align: right;
 }
 
 .mf-hw-metric-grid .mf-cpu-segs {
@@ -3435,10 +3445,13 @@ html[data-darkmode="true"] .mf-dot.is-down {
 		font-size: 11px;
 	}
 
-	/* Router hardware status: avoid memory text clipping & align 5 rows cleanly on mobile */
+	/* Router hardware status: avoid memory text clipping & align rows cleanly on mobile */
 	.mf-hw-metric-grid {
-		grid-template-columns: 30px 46px minmax(42px, 1fr) 98px;
+		grid-template-columns: 30px 34px minmax(42px, 1fr) 98px;
 		gap: 6px;
+	}
+	.mf-hw-card.is-temp-stack .mf-hw-metric-grid {
+		grid-template-columns: 30px 46px minmax(42px, 1fr) 98px;
 	}
 	.mf-hw-metric-grid .mf-hw-pct,
 	.mf-temp-grid.is-stack .mf-temp-v {

@@ -288,7 +288,11 @@ function createTrafficChart(container) {
 	tooltip.style.display = 'none';
 	add(container, [svg, tooltip]);
 
-	var X0 = 68, X1 = 706, W = X1 - X0, Y0 = 18, Y1 = 178, H = Y1 - Y0;
+	var X0 = 58, X1 = 706, W = X1 - X0, Y0 = 18, Y1 = 178, H = Y1 - Y0;
+	function setAxisLeft(val) {
+		X0 = val;
+		W = X1 - X0;
+	}
 
 	// Build reusable defs & layers
 	var defs = svgNode('defs');
@@ -463,6 +467,7 @@ function createTrafficChart(container) {
 			if (r[1] > peak) peak = r[1];
 		});
 		var maxBytes = niceByteCeiling(peak);
+		setAxisLeft(formatAxisBytes(maxBytes).length >= 7 ? 62 : 58);
 
 		for (var i = 0; i < 5; i++) {
 			var y = Y0 + (i / 4) * H;
@@ -611,6 +616,7 @@ function createTrafficChart(container) {
 		state.start = start;
 		state.end = end;
 		state.max = max;
+		setAxisLeft(max >= 1000 ? 62 : (max >= 100 ? 65 : 58));
 
 		// Horizontal dashed grid + Y labels
 		for (var i = 0; i < 5; i++) {

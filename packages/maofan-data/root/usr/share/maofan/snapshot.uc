@@ -1211,6 +1211,7 @@ let response = {
 	},
 	settings: {
 		wan: trim('' + (cfg.get('maofan', 'main', 'wan') ?? 'auto')) || 'auto',
+		nav_layout: lc(trim('' + (cfg.get('maofan', 'main', 'nav_layout') ?? 'side'))) == 'top' ? 'top' : 'side',
 		brand_title: trim('' + (cfg.get('maofan', 'main', 'brand_title') ?? '')),
 		wallpaper_mode: lc(trim('' + (cfg.get('maofan', 'main', 'wallpaper_mode') ?? 'bing'))) || 'bing',
 		update_check: (cfg.get('maofan', 'main', 'update_check') ?? '1') != '0',

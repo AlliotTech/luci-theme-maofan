@@ -236,7 +236,7 @@ function createPortSvg(media) {
 }
 
 function createSparkline(values, colorVar) {
-	var w = 68, h = 18;
+	var w = 60, h = 17;
 	var svg = svgNode('svg', { viewBox: '0 0 ' + w + ' ' + h, 'aria-hidden': 'true', class: 'mf-spark' });
 	var pts = (values || []).filter(function(v) { return v != null && Number.isFinite(v); });
 	if (pts.length < 2) {
@@ -737,7 +737,7 @@ function mount(root, api) {
 
 	var css = document.createElement('link');
 	css.rel = 'stylesheet';
-	css.href = (typeof L !== 'undefined' ? L.resource() : '/resources') + '/maofan/dashboard.css?v=' + VERSION + '-1';
+	css.href = (typeof L !== 'undefined' ? L.resource() : '/resources') + '/maofan/dashboard.css?v=' + VERSION + '-3';
 	document.head.appendChild(css);
 	root.classList.add('mf-dashboard');
 
@@ -771,12 +771,21 @@ function mount(root, api) {
 	}
 	document.addEventListener('visibilitychange', onVisibilityChange);
 
+	function onOpenSettingsEvent(ev) {
+		if (ev && typeof ev.preventDefault === 'function')
+			ev.preventDefault();
+		if (settingsModal)
+			settingsModal.open();
+	}
+	window.addEventListener('maofan-open-settings', onOpenSettingsEvent);
+
 	function cleanup() {
 		stopped = true;
 		clearTimeout(timer);
 		observer.disconnect();
 		document.removeEventListener('visibilitychange', onVisibilityChange);
 		document.removeEventListener('keydown', onKeyDown);
+		window.removeEventListener('maofan-open-settings', onOpenSettingsEvent);
 		if (settingsModal)
 			settingsModal.close();
 		if (updateModal)
@@ -1019,6 +1028,17 @@ function mount(root, api) {
 			wanCustomInput.style.display = wanSelect.value === '__custom__' ? '' : 'none';
 		};
 
+		var navSelect = el('select', 'mf-set-input');
+		[
+			['side', '左侧边栏（默认，支持 68px 折叠图标栏）'],
+			['top', '顶部导航栏（桌面端横排菜单，正文全宽展示）']
+		].forEach(function(opt) {
+			var o = document.createElement('option');
+			o.value = opt[0];
+			o.textContent = opt[1];
+			navSelect.appendChild(o);
+		});
+
 		var brandInput = el('input', 'mf-set-input');
 		brandInput.type = 'text';
 		brandInput.maxLength = 48;
@@ -1056,6 +1076,7 @@ function mount(root, api) {
 
 		var body = add(el('div', 'mf-upd-body mf-set-body'), [
 			makeField('监控上联接口', [wanSelect, wanCustomInput, wanHint]),
+			makeField('导航栏位置', [navSelect]),
 			makeField('自定义品牌标题', [brandInput]),
 			makeField('登录页壁纸模式', [wpSelect]),
 			updLabel,
@@ -1152,6 +1173,7 @@ function mount(root, api) {
 			try {
 				var res = await api.settingsSave({
 					wan: wanVal,
+					nav_layout: navSelect.value === 'top' ? 'top' : 'side',
 					brand_title: String(brandInput.value || '').trim(),
 					wallpaper_mode: wpSelect.value || 'bing',
 					update_check: !!updCheck.checked
@@ -1159,12 +1181,20 @@ function mount(root, api) {
 				if (!res || res.ok === false)
 					throw Error((res && res.error) || '保存失败');
 				setMsg('已保存并生效' + (res.restarted ? '，正在重新采集上联数据…' : ''), false);
-				if (res.settings && typeof res.settings.brand_title === 'string' && res.settings.brand_title) {
-					document.querySelectorAll('a.brand').forEach(function(a) {
-						var firstText = Array.from(a.childNodes).find(function(n) { return n.nodeType === 3 && n.textContent.trim(); });
-						if (firstText)
-							firstText.textContent = res.settings.brand_title + ' ';
-					});
+				if (res.settings) {
+					if (res.settings.nav_layout === 'top') {
+						document.documentElement.setAttribute('data-nav', 'top');
+						document.querySelectorAll('#topmenu li.mf-branch.mf-open').forEach(function(b) {
+							b.classList.remove('mf-open');
+						});
+					} else {
+						document.documentElement.removeAttribute('data-nav');
+					}
+					if (typeof res.settings.brand_title === 'string' && res.settings.brand_title) {
+						document.querySelectorAll('.mf-brand-name').forEach(function(n) {
+							setText(n, res.settings.brand_title);
+						});
+					}
 				}
 				selectedWanName = null;
 				needHistory = true;
@@ -1184,6 +1214,7 @@ function mount(root, api) {
 			open: function() {
 				var st = (latest && latest.settings) || {};
 				populateWanOptions(st.wan || 'auto', st.interfaces || []);
+				navSelect.value = st.nav_layout === 'top' ? 'top' : 'side';
 				brandInput.value = st.brand_title || '';
 				var wm = st.wallpaper_mode || 'bing';
 				wpSelect.value = (wm === 'local' || wm === 'gradient') ? wm : 'bing';
@@ -1304,11 +1335,6 @@ function mount(root, api) {
 				updateModal.open(latestUpdateInfo);
 		};
 		var topLeft = add(el('div', 'mf-top-left'), [modelEl, updatePill]);
-		var settingsBtn = button('设置', function() {
-			if (settingsModal)
-				settingsModal.open();
-		}, 'mf-btn mf-settings-btn', 'settings');
-		settingsBtn.title = '配置监控接口、品牌标题与登录壁纸';
 		var rebootBtn = button('重启路由器', async function() {
 			try {
 				await api.reboot();
@@ -1318,8 +1344,7 @@ function mount(root, api) {
 					updateView(latest);
 			}
 		}, 'mf-btn mf-primary mf-reboot-btn', 'reboot');
-		var topActions = add(el('div', 'mf-top-actions'), [settingsBtn, rebootBtn]);
-		var top = add(el('div', 'mf-top'), [topLeft, topActions]);
+		var top = add(el('div', 'mf-top'), [topLeft, rebootBtn]);
 
 		// Status banner
 		var statusDot = el('span', 'mf-pulse-dot');
@@ -2579,6 +2604,12 @@ function mount(root, api) {
 			updateView(s);
 			last = Object.assign({}, s, { _previous: null, history: null });
 			lastTickTime = s.time || Math.floor(Date.now() / 1000);
+			if (first && window.location && window.location.hash === '#settings') {
+				if (window.history && window.history.replaceState)
+					window.history.replaceState(null, '', window.location.pathname + window.location.search);
+				if (settingsModal)
+					settingsModal.open();
+			}
 			first = false;
 		} catch (e) {
 			errorText = '数据更新失败：' + (e.message || e);

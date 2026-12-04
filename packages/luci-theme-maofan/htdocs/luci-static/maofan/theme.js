@@ -13,6 +13,7 @@
 	var root = document.documentElement;
 	var modeWrap = document.getElementById('mf-theme-toggle');
 	var collapseBtn = document.getElementById('mf-sidebar-toggle');
+	var settingsTrigger = document.getElementById('mf-settings-trigger');
 	var nav = document.getElementById('topmenu');
 	var mobile = document.getElementById('mf-menu-toggle');
 	var sysDarkQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
@@ -66,8 +67,12 @@
 			sysDarkQuery.addListener(onSysChange);
 	}
 
+	function isTopNav() {
+		return root.getAttribute('data-nav') === 'top' && window.innerWidth > 800;
+	}
+
 	function isCollapsed() {
-		return root.getAttribute('data-sidebar') === 'collapsed';
+		return !isTopNav() && root.getAttribute('data-sidebar') === 'collapsed';
 	}
 
 	function applySidebar(collapsed) {
@@ -95,6 +100,23 @@
 			try {
 				localStorage.setItem('maofan-sidebar', next ? 'collapsed' : 'expanded');
 			} catch (e) {}
+		});
+	}
+
+	if (settingsTrigger) {
+		settingsTrigger.addEventListener('click', function() {
+			var ev;
+			try {
+				ev = new CustomEvent('maofan-open-settings', { cancelable: true });
+			} catch (e) {
+				ev = document.createEvent('Event');
+				ev.initEvent('maofan-open-settings', true, true);
+			}
+			var handled = !window.dispatchEvent(ev);
+			if (!handled) {
+				var homeUrl = settingsTrigger.getAttribute('data-home-url') || '/cgi-bin/luci/admin/dashboard';
+				window.location.href = homeUrl + '#settings';
+			}
 		});
 	}
 
@@ -224,8 +246,10 @@
 						return false;
 					}
 				});
-				li.classList.toggle('mf-open', current);
-				a.setAttribute('aria-expanded', String(current));
+				li.classList.toggle('mf-current-branch', current);
+				var autoOpen = current && !isTopNav();
+				li.classList.toggle('mf-open', autoOpen);
+				a.setAttribute('aria-expanded', String(autoOpen));
 			} else {
 				try {
 					var targetPath = new URL(a.href).pathname.replace(/\/+$/, '');
@@ -276,6 +300,18 @@
 		li.classList.toggle('mf-open', open);
 		a.setAttribute('aria-expanded', String(open));
 	}, true);
+
+	// Close open top-nav dropdown menus when clicking outside the nav bar
+	document.addEventListener('click', function(event) {
+		if (!isTopNav() || nav.contains(event.target))
+			return;
+		Array.from(nav.querySelectorAll('li.mf-branch.mf-open')).forEach(function(branch) {
+			branch.classList.remove('mf-open');
+			var link = direct(branch, 'A');
+			if (link)
+				link.setAttribute('aria-expanded', 'false');
+		});
+	});
 
 	nav.addEventListener('keydown', function(event) {
 		if (event.key === ' ' && event.target.getAttribute('role') === 'button') {

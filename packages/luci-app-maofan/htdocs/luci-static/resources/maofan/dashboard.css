@@ -228,18 +228,15 @@ html[data-darkmode="true"] .mf-dashboard {
 }
 
 .mf-reboot-btn {
-	height: 30px;
-	padding: 0 11px;
+	padding: 5px 11px;
 	font-size: 12px;
-	line-height: 1;
 	border-radius: 8px;
 	gap: 5px;
-	box-sizing: border-box;
 }
 
 .mf-reboot-btn .mf-btn-ico {
-	width: 11.5px;
-	height: 11.5px;
+	width: 13px;
+	height: 13px;
 }
 
 .mf-btn-xs {

@@ -288,7 +288,7 @@ function createTrafficChart(container) {
 	tooltip.style.display = 'none';
 	add(container, [svg, tooltip]);
 
-	var X0 = 58, X1 = 706, W = X1 - X0, Y0 = 18, Y1 = 178, H = Y1 - Y0;
+	var X0 = 68, X1 = 706, W = X1 - X0, Y0 = 18, Y1 = 178, H = Y1 - Y0;
 
 	// Build reusable defs & layers
 	var defs = svgNode('defs');
@@ -604,7 +604,9 @@ function createTrafficChart(container) {
 			: peakMbps <= 2 ? 2
 			: peakMbps <= 5 ? 5
 			: peakMbps <= 10 ? 10
-			: Math.ceil(peakMbps / 10) * 10;
+			: peakMbps <= 100 ? Math.ceil(peakMbps / 10) * 10
+			: peakMbps <= 400 ? Math.ceil(peakMbps / 40) * 40
+			: Math.ceil(peakMbps / 100) * 100;
 
 		state.start = start;
 		state.end = end;
@@ -623,7 +625,13 @@ function createTrafficChart(container) {
 				'stroke-width': 1
 			}));
 			var labelVal = max * (1 - i / 4);
-			var labelText = (max <= 2 ? labelVal.toFixed(1) : Math.round(labelVal)) + ' Mbps';
+			var labelText;
+			if (labelVal >= 1000) {
+				var gbps = labelVal / 1000;
+				labelText = (gbps >= 10 ? Math.round(gbps) : gbps.toFixed(1).replace(/\.0$/, '')) + ' Gbps';
+			} else {
+				labelText = (max <= 2 ? labelVal.toFixed(1) : Math.round(labelVal)) + ' Mbps';
+			}
 			var t = svgNode('text', { x: X0 - 8, y: (y + 4).toFixed(1), 'font-size': 11, 'text-anchor': 'end', fill: 'var(--mf-muted)' });
 			t.textContent = labelText;
 			axisLayer.appendChild(t);
@@ -737,7 +745,7 @@ function mount(root, api) {
 
 	var css = document.createElement('link');
 	css.rel = 'stylesheet';
-	css.href = (typeof L !== 'undefined' ? L.resource() : '/resources') + '/maofan/dashboard.css?v=' + VERSION + '-3';
+	css.href = (typeof L !== 'undefined' ? L.resource() : '/resources') + '/maofan/dashboard.css?v=' + VERSION + '-4';
 	document.head.appendChild(css);
 	root.classList.add('mf-dashboard');
 

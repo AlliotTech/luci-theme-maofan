@@ -1097,7 +1097,7 @@ function mount(root, api) {
 
 		// Status banner
 		var statusDot = el('span', 'mf-pulse-dot');
-		var statusWanText = el('strong', '', 'WAN 检测中');
+		var statusWanText = el('strong', '', '网络检测中');
 		var statusDevText = el('span', '', '0 台已发现设备');
 		var statusUptimeText = el('span', '', '已运行 —');
 		var statusEl = add(el('div', 'mf-status'), [
@@ -1165,9 +1165,10 @@ function mount(root, api) {
 		var natCard = el('section', 'mf-card mf-kpi');
 		var natBtn = button('刷新', triggerNat, 'mf-btn mf-btn-xs', 'refresh');
 		natBtn.title = '重新检测 NAT 类型';
+		var natTitleEl = el('span', 'mf-kpi-title', 'NAT 类型');
 		var natHead = add(el('div', 'mf-kpi-head'), [
 			icon('nat', 'mf-kpi-ico'),
-			el('span', 'mf-kpi-title', 'NAT 类型'),
+			natTitleEl,
 			natBtn
 		]);
 		var natBadge = el('span', 'mf-badge muted', '尚未检测');
@@ -1252,9 +1253,10 @@ function mount(root, api) {
 		var internetHeadExtra = add(el('div', 'mf-inet-head-extra'), [wanTabsEl, wanProtoPill]);
 
 		function makeInfoRow(label) {
+			var labelEl = el('span', 'mf-row-label', label);
 			var valEl = el('strong', 'mf-row-val', '—');
-			var rowEl = add(el('div', 'mf-row'), [el('span', 'mf-row-label', label), valEl]);
-			return { row: rowEl, valEl: valEl };
+			var rowEl = add(el('div', 'mf-row'), [labelEl, valEl]);
+			return { row: rowEl, labelEl: labelEl, valEl: valEl };
 		}
 		var wanIpRow = makeInfoRow('WAN IPv4');
 		var pubIpRow = makeInfoRow('公网 IPv4');
@@ -1499,6 +1501,7 @@ function mount(root, api) {
 			natNote: natNote,
 			natBtn: natBtn,
 			natCard: natCard,
+			natTitleEl: natTitleEl,
 			portsCard: portsCard,
 			portsActivePill: portsActivePill,
 			hwPortsRow: hwPortsRow,
@@ -1512,6 +1515,7 @@ function mount(root, api) {
 			wanProtoPill: wanProtoPill,
 			wanProtoDot: wanProtoDot,
 			wanProtoText: wanProtoText,
+			wanIpLabel: wanIpRow.labelEl,
 			wanIpEl: wanIpRow.valEl,
 			pubIpEl: pubIpRow.valEl,
 			gwEl: gwRow.valEl,
@@ -1925,6 +1929,7 @@ function mount(root, api) {
 		var activeNat = isMultiWan
 			? (activeWan && activeWan.nat)
 			: ((activeWan && activeWan.nat !== undefined) ? activeWan.nat : s.nat);
+		var uplink = core.uplink(activeWan || s.wan);
 
 		ui.statusEl.classList.toggle('is-down', wanSummary.state === 'down');
 		ui.statusEl.classList.toggle('is-warn', wanSummary.state === 'partial');
@@ -1939,9 +1944,11 @@ function mount(root, api) {
 			else
 				statusWanText = 'WAN 均未连接';
 		} else {
-			statusWanText = wanSummary.state !== 'down' ? '网络正常' : 'WAN 未连接';
+			statusWanText = uplink.status;
 		}
 		setText(ui.statusWanText, statusWanText);
+		setText(ui.wanIpLabel, isMultiWan ? 'WAN IPv4' : uplink.ipLabel);
+		setText(ui.natTitleEl, isMultiWan ? 'NAT 类型' : uplink.natTitle);
 		setText(ui.statusDevText, (s.clients || []).length + ' 台在线客户端');
 		setText(ui.statusUptimeText, '已运行 ' + formatUptime(s.uptime));
 
@@ -1964,8 +1971,8 @@ function mount(root, api) {
 		if (!isMultiWan) {
 			ui.downNote.className = 'mf-note';
 			ui.upNote.className = 'mf-note';
-			setText(ui.downNote, 'WAN 实际接收速率');
-			setText(ui.upNote, 'WAN 实际发送速率');
+			setText(ui.downNote, uplink.rxNote);
+			setText(ui.upNote, uplink.txNote);
 			ui.downNote.removeAttribute('title');
 			ui.upNote.removeAttribute('title');
 		} else {
@@ -2029,7 +2036,7 @@ function mount(root, api) {
 		if (activeNat && activeNat.time) {
 			var ageMin = Math.max(0, Math.floor((s.time - activeNat.time) / 60));
 			var ageText = ageMin < 1 ? '刚刚' : (ageMin < 60 ? (ageMin + ' 分钟前') : (Math.floor(ageMin / 60) + ' 小时前'));
-			natNote = (isMultiWan ? (activeWan.label || activeWan.name) : 'WAN 口') + ' · ' + ageText;
+			natNote = (isMultiWan ? (activeWan.label || activeWan.name) : uplink.natNote) + ' · ' + ageText;
 		}
 		setText(ui.natNote, natNote);
 		ui.natBtn.disabled = !!s.nat_running;
@@ -2073,9 +2080,12 @@ function mount(root, api) {
 		var wanUp = !!(activeWan && activeWan.up);
 		var isPppoe = String((activeWan && activeWan.proto) || '').toLowerCase() === 'pppoe';
 		ui.wanProtoPill.classList.toggle('is-down', !wanUp);
-		ui.wanProtoPill.classList.toggle('is-warn', wanUp && !isPppoe);
+		ui.wanProtoPill.classList.toggle('is-warn', wanUp && !isPppoe && !uplink.bypass);
 		ui.wanProtoDot.classList.toggle('is-up', wanUp);
-		setText(ui.wanProtoText, wanUp ? formatWanProto(activeWan.proto) : '未联网');
+		setText(ui.wanProtoText, !wanUp ? '未联网' : (uplink.proto || formatWanProto(activeWan && activeWan.proto)));
+		ui.wanProtoPill.title = uplink.role === 'lan'
+			? ('旁路由：经 LAN 口接入上游网络 · ' + formatWanProto(activeWan && activeWan.proto))
+			: ('上网方式：' + formatWanProto(activeWan && activeWan.proto));
 		setText(ui.wanIpEl, activeWan && activeWan.ip);
 		setText(ui.pubIpEl, activeNat && activeNat.public_ip);
 		setText(ui.gwEl, activeWan && activeWan.gateway);

@@ -779,9 +779,14 @@ while (running) {
 	let now = time();
 	let mono = read_uptime();
 
-	// 1. Aggregated multi-WAN counters & rate history
+	// 1. Aggregated multi-WAN / bypass LAN counters & rate history
 	let wan_info = discover_wans(cfg, ubus_call);
 	let primary = wan_info.primary;
+	if (wan_sig != null && wan_info.signature != wan_sig) {
+		wan_samples = [];
+		wan_latest = null;
+		prev_wan_counters = {};
+	}
 	wan_names = map(wan_info.wans, w => w.name);
 	wan_sig = wan_info.signature;
 	wan_up_devices = wan_info.up_devices;

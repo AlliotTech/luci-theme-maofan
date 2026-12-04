@@ -1,4 +1,18 @@
 'use strict';
+import * as fs from 'fs';
+
+function run_cmd(cmd) {
+	try {
+		let p = fs.popen(cmd, 'r');
+		if (!p)
+			return '';
+		let out = p.read('all') ?? '';
+		p.close();
+		return out;
+	} catch (e) {
+		return '';
+	}
+}
 
 function normalize_list(val) {
 	let out = [];
@@ -57,10 +71,17 @@ function extract_gateway(st) {
 	return null;
 }
 
-function extract_dns(st, st6) {
+function extract_dns(st, st6_list) {
 	let out = [];
 	let seen = {};
-	for (let src in [st?.['dns-server'], st6?.['dns-server']]) {
+	let sources = [st?.['dns-server']];
+	if (type(st6_list) == 'array') {
+		for (let s6 in st6_list)
+			push(sources, s6?.['dns-server']);
+	} else if (type(st6_list) == 'object') {
+		push(sources, st6_list['dns-server']);
+	}
+	for (let src in sources) {
 		for (let d in (src ?? [])) {
 			if (type(d) == 'string' && length(d) && !seen[d]) {
 				seen[d] = true;
@@ -71,28 +92,87 @@ function extract_dns(st, st6) {
 	return out;
 }
 
+function is_global_ipv6(addr) {
+	if (type(addr) != 'string' || !length(addr))
+		return false;
+	// Only accept global unicast IPv6 (2000::/3); exclude fe80:: link-local and fc00::/7 ULA
+	return !!match(lc(addr), /^[23][0-9a-f]{3}:/);
+}
+
 function pick_ipv6_entry(list, with_mask) {
 	if (type(list) != 'array')
 		return null;
 	for (let item in list) {
 		let addr = item?.address;
-		if (type(addr) != 'string' || !length(addr))
-			continue;
-		let la = lc(addr);
-		// Only accept global unicast IPv6 (2000::/3); exclude fe80:: link-local and fc00::/7 ULA
-		if (!match(la, /^[23][0-9a-f]{3}:/))
+		if (!is_global_ipv6(addr))
 			continue;
 		return (with_mask && item.mask != null) ? (addr + '/' + item.mask) : addr;
 	}
 	return null;
 }
 
-function extract_ipv6(st, st6) {
-	let ipv6_addr = pick_ipv6_entry(st6?.['ipv6-address'], false) ??
-		pick_ipv6_entry(st?.['ipv6-address'], false);
-	let ipv6_prefix = pick_ipv6_entry(st6?.['ipv6-prefix'], true) ??
-		pick_ipv6_entry(st?.['ipv6-prefix'], true) ??
-		pick_ipv6_entry(st6?.['ipv6-prefix-assignment'], true);
+function parse_kernel_global_ipv6(raw_out) {
+	if (type(raw_out) != 'string' || !length(raw_out))
+		return null;
+	let fallback = null;
+	let lines = split(raw_out, '\n');
+	for (let i = 0; i < length(lines); i++) {
+		let m = match(lines[i], /inet6\s+([0-9a-fA-F:]+)\/(\d+)\s+scope\s+global([^\n]*)/);
+		if (!m)
+			continue;
+		let addr = m[1];
+		if (!is_global_ipv6(addr))
+			continue;
+		let flags = lc(m[3] ?? '');
+		let deprecated = index(flags, 'deprecated') >= 0;
+		let temporary = index(flags, 'temporary') >= 0;
+		if (!deprecated && !temporary)
+			return addr;
+		if (!fallback && !deprecated)
+			fallback = addr;
+		else if (!fallback)
+			fallback = addr;
+	}
+	return fallback;
+}
+
+function extract_ipv6(st, st6_list, kernel_v6_addr, lan_pd_fallback) {
+	let list6 = type(st6_list) == 'array'
+		? st6_list
+		: (type(st6_list) == 'object' ? [st6_list] : []);
+
+	// Prefer active (up) companion interfaces first so an empty default wan6 never shadows PPPoE wan_6
+	let ordered6 = [];
+	for (let s6 in list6) {
+		if (s6?.up)
+			push(ordered6, s6);
+	}
+	for (let s6 in list6) {
+		if (!s6?.up)
+			push(ordered6, s6);
+	}
+
+	let ipv6_addr = null;
+	let ipv6_prefix = null;
+	for (let s6 in ordered6) {
+		if (!ipv6_addr)
+			ipv6_addr = pick_ipv6_entry(s6?.['ipv6-address'], false);
+		if (!ipv6_prefix) {
+			ipv6_prefix = pick_ipv6_entry(s6?.['ipv6-prefix'], true) ??
+				pick_ipv6_entry(s6?.['ipv6-prefix-assignment'], true);
+		}
+	}
+	if (!ipv6_addr)
+		ipv6_addr = pick_ipv6_entry(st?.['ipv6-address'], false);
+	if (!ipv6_prefix) {
+		ipv6_prefix = pick_ipv6_entry(st?.['ipv6-prefix'], true) ??
+			pick_ipv6_entry(st?.['ipv6-prefix-assignment'], true);
+	}
+	if (!ipv6_addr && is_global_ipv6(kernel_v6_addr))
+		ipv6_addr = kernel_v6_addr;
+	if (!ipv6_prefix && type(lan_pd_fallback) == 'string' && length(lan_pd_fallback))
+		ipv6_prefix = lan_pd_fallback;
+
 	let ipv6 = ipv6_addr ?? ipv6_prefix;
 	return { ipv6, ipv6_addr, ipv6_prefix };
 }
@@ -161,29 +241,44 @@ function compare_natural(a, b) {
 	return a < b ? -1 : (a > b ? 1 : 0);
 }
 
-function pair_ipv6_status(name, st, selected_set, dump_list, by_name) {
-	for (let suffix in ['6', '_6', 'v6', '_v6']) {
+function pair_ipv6_statuses(name, st, selected_set, dump_list, by_name) {
+	let matched = [];
+	let seen = {};
+	let add_cand = (item) => {
+		let iname = item?.interface;
+		if (!iname || iname == name || selected_set[iname] || seen[iname])
+			return;
+		seen[iname] = true;
+		push(matched, item);
+	};
+
+	// Collect all matching named IPv6 companions (e.g. both wan6 and PPPoE dynamic wan_6)
+	for (let suffix in ['_6', '6', '_v6', 'v6']) {
 		let cand = name + suffix;
 		if (!selected_set[cand] && by_name[cand])
-			return by_name[cand];
+			add_cand(by_name[cand]);
 	}
+
 	let l3 = st?.l3_device;
 	let dev = st?.device;
+	let phys = strip_vlan(dev);
 	for (let item in dump_list) {
 		let iname = item?.interface;
-		if (!iname || iname == name || selected_set[iname])
+		if (!iname || iname == name || selected_set[iname] || seen[iname])
 			continue;
 		let has_v4 = type(item['ipv4-address']) == 'array' && length(item['ipv4-address']) > 0;
 		if (has_v4)
 			continue;
+		let iphys = strip_vlan(item.device);
 		if ((type(l3) == 'string' && length(l3) && item.l3_device == l3) ||
-			(type(dev) == 'string' && length(dev) && item.device == dev))
-			return item;
+			(type(dev) == 'string' && length(dev) && item.device == dev) ||
+			(type(phys) == 'string' && length(phys) && iphys == phys))
+			add_cand(item);
 	}
-	return {};
+	return matched;
 }
 
-function resolve_wans(cfg_wan, dump_list, fw_zones) {
+function resolve_wans(cfg_wan, dump_list, fw_zones, opts) {
 	let list = type(dump_list) == 'array' ? dump_list : [];
 	let by_name = {};
 	for (let item in list) {
@@ -250,6 +345,10 @@ function resolve_wans(cfg_wan, dump_list, fw_zones) {
 		auto_names = raw_candidates;
 
 	let parsed = parse_wan_config(cfg_wan);
+	let explicit_lan = (parsed.mode == 'explicit' && length(parsed.names) == 1 && parsed.names[0] == 'lan');
+	let allow_bypass_fallback = (parsed.mode == 'auto') ||
+		(parsed.mode == 'explicit' && length(parsed.names) == 1 && parsed.names[0] == 'wan');
+
 	let selected_names = [];
 	if (parsed.mode == 'auto') {
 		selected_names = auto_names;
@@ -274,6 +373,23 @@ function resolve_wans(cfg_wan, dump_list, fw_zones) {
 			selected_names = length(auto_names) ? auto_names : parsed.names;
 	}
 
+	// Bypass router (旁路由) auto-detection: when no WAN is up and LAN carries a default gateway
+	let role = explicit_lan ? 'lan' : 'wan';
+	let lan_st = by_name['lan'] ?? null;
+	if (!explicit_lan && allow_bypass_fallback) {
+		let any_wan_up = false;
+		for (let n in selected_names) {
+			if (by_name[n]?.up) {
+				any_wan_up = true;
+				break;
+			}
+		}
+		if (!any_wan_up && lan_st?.up && length(lan_st['ipv4-address'] ?? []) > 0 && extract_gateway(lan_st) != null) {
+			selected_names = ['lan'];
+			role = 'lan';
+		}
+	}
+
 	let selected_set = {};
 	for (let n in selected_names)
 		selected_set[n] = true;
@@ -287,6 +403,11 @@ function resolve_wans(cfg_wan, dump_list, fw_zones) {
 	});
 
 	let total_count = length(selected_names);
+	let kernel_v6_map = opts?.kernel_v6 ?? {};
+	let sys_gw = opts?.system_gateway ?? null;
+	// Global public PD assigned to LAN (only used as fallback when single WAN or bypass is up)
+	let lan_public_pd = pick_ipv6_entry(lan_st?.['ipv6-prefix-assignment'], true);
+
 	let wans = [];
 	let online_count = 0;
 	let primary = null;
@@ -295,7 +416,7 @@ function resolve_wans(cfg_wan, dump_list, fw_zones) {
 
 	for (let name in selected_names) {
 		let st = by_name[name] ?? {};
-		let st6 = pair_ipv6_status(name, st, selected_set, list, by_name);
+		let st6_list = pair_ipv6_statuses(name, st, selected_set, list, by_name);
 		let is_up = !!st.up;
 		if (is_up)
 			online_count++;
@@ -304,10 +425,19 @@ function resolve_wans(cfg_wan, dump_list, fw_zones) {
 			up_dev_seen[dev] = true;
 			push(up_devices, dev);
 		}
-		let v6 = extract_ipv6(st, st6);
+		let entry_role = (role == 'lan' || name == 'lan') ? 'lan' : 'wan';
+		let gw = extract_gateway(st);
+		if (!gw && entry_role == 'lan' && type(sys_gw) == 'string' && length(sys_gw))
+			gw = sys_gw;
+		let entry_bypass = (entry_role == 'lan' && gw != null);
+		let k_v6 = (is_up && dev && kernel_v6_map[dev]) ? kernel_v6_map[dev] : null;
+		let pd_fb = (is_up && total_count <= 1) ? lan_public_pd : null;
+		let v6 = extract_ipv6(st, st6_list, k_v6, pd_fb);
 		let entry = {
 			name: name,
-			label: format_wan_label(name, total_count),
+			label: entry_role == 'lan' ? 'LAN' : format_wan_label(name, total_count),
+			role: entry_role,
+			bypass: entry_bypass,
 			up: st.up != null ? is_up : null,
 			uptime: type(st.uptime) == 'int' ? st.uptime : null,
 			device: dev,
@@ -315,13 +445,13 @@ function resolve_wans(cfg_wan, dump_list, fw_zones) {
 			proto: st.proto ?? null,
 			metric: type(st.metric) == 'int' ? st.metric : null,
 			ip: st['ipv4-address']?.[0]?.address ?? null,
-			gateway: extract_gateway(st),
-			dns: extract_dns(st, st6),
+			gateway: gw,
+			dns: extract_dns(st, st6_list),
 			ipv6: v6.ipv6,
 			ipv6_addr: v6.ipv6_addr,
 			ipv6_prefix: v6.ipv6_prefix,
 			status: st,
-			status6: st6
+			status6: st6_list[0] ?? {}
 		};
 		push(wans, entry);
 		if (!primary && is_up)
@@ -331,11 +461,16 @@ function resolve_wans(cfg_wan, dump_list, fw_zones) {
 	if (!primary && length(wans))
 		primary = wans[0];
 
+	let overall_role = primary?.role ?? role;
+	let overall_bypass = !!(primary?.bypass);
+
 	sort(up_devices);
 
 	return {
 		wans: wans,
 		primary: primary,
+		role: overall_role,
+		bypass: overall_bypass,
 		online_count: online_count,
 		total_count: total_count,
 		any_up: online_count > 0,
@@ -354,7 +489,35 @@ function discover_wans(cfg, ubus_call_fn) {
 	});
 	let dump = ubus_call_fn('network.interface', 'dump', {}) ?? {};
 	let dump_list = type(dump.interface) == 'array' ? dump.interface : [];
-	return resolve_wans(cfg_wan, dump_list, fw_zones);
+
+	let res = resolve_wans(cfg_wan, dump_list, fw_zones);
+	let need_sys_gw = (res.role == 'lan' && !res.primary?.gateway);
+	let missing_v6_devs = [];
+	for (let w in res.wans) {
+		if (w.up && !w.ipv6_addr && type(w.device) == 'string' && match(w.device, /^[A-Za-z0-9_.:-]{1,32}$/))
+			push(missing_v6_devs, w.device);
+	}
+	if (!need_sys_gw && !length(missing_v6_devs))
+		return res;
+
+	let opts = { kernel_v6: {} };
+	if (need_sys_gw) {
+		let route_out = run_cmd('ip -4 route show default 2>/dev/null');
+		let rm = match(route_out, /default via (\d+\.\d+\.\d+\.\d+)/);
+		if (rm)
+			opts.system_gateway = rm[1];
+	}
+	let probed = {};
+	for (let dev in missing_v6_devs) {
+		if (probed[dev])
+			continue;
+		probed[dev] = true;
+		let out = run_cmd('ip -6 addr show dev ' + dev + ' scope global 2>/dev/null');
+		let addr = parse_kernel_global_ipv6(out);
+		if (addr)
+			opts.kernel_v6[dev] = addr;
+	}
+	return resolve_wans(cfg_wan, dump_list, fw_zones, opts);
 }
 
 function collect_router_ips(dump_list) {
@@ -431,7 +594,9 @@ export {
 	strip_vlan,
 	extract_gateway,
 	extract_dns,
+	is_global_ipv6,
 	pick_ipv6_entry,
+	parse_kernel_global_ipv6,
 	extract_ipv6,
 	format_wan_label,
 	resolve_wans,

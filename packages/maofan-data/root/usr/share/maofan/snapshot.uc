@@ -597,7 +597,7 @@ function is_physical_wired_dev(name, switch_cpu_devs) {
 	return true;
 }
 
-function collect_ports(wans, lan_status) {
+function collect_ports(wans, lan_status, uplink_role) {
 	let ports = [];
 	let seen = {};
 	let wan_phys_devs = {};
@@ -635,35 +635,37 @@ function collect_ports(wans, lan_status) {
 		return d;
 	};
 
-	for (let w in (wans ?? [])) {
-		let wd = resolve_wan_phys(w);
-		if (type(wd) == 'string' && length(wd))
-			wan_phys_devs[wd] = true;
-	}
-	cfg.foreach('network', 'interface', (s) => {
-		let iname = s['.name'];
-		if (!iname || iname == 'loopback' || iname == 'lan')
-			return;
-		let d = strip_vlan(type(s.device) == 'string' ? s.device : (type(s.ifname) == 'string' ? s.ifname : null));
-		if (type(d) == 'string' && is_physical_wired_dev(d, switch_cpu_devs))
-			wan_phys_devs[d] = true;
-	});
-
-	// 1. WAN ports (strip VLAN suffix like eth0.2 -> eth0 for physical link check)
-	let wan_count = length(wans ?? []);
-	for (let w in (wans ?? [])) {
-		let wan_dev = resolve_wan_phys(w);
-		if (type(wan_dev) == 'string' && !seen[wan_dev] && fs.access('/sys/class/net/' + wan_dev + '/carrier') && !switch_cpu_devs[wan_dev]) {
-			let label = wan_count > 1 ? w.label : 'WAN';
-			push(ports, read_netdev_port(wan_dev, label, 'wan', 'rj45'));
-			seen[wan_dev] = true;
+	// 1. WAN ports (skipped on a bypass router where LAN is the only uplink)
+	if (uplink_role != 'lan') {
+		for (let w in (wans ?? [])) {
+			let wd = resolve_wan_phys(w);
+			if (type(wd) == 'string' && length(wd))
+				wan_phys_devs[wd] = true;
 		}
-	}
-	if (!length(ports)) {
-		let fallback_wan = strip_vlan(board_cfg?.network?.wan?.device);
-		if (type(fallback_wan) == 'string' && fs.access('/sys/class/net/' + fallback_wan + '/carrier') && !switch_cpu_devs[fallback_wan]) {
-			push(ports, read_netdev_port(fallback_wan, 'WAN', 'wan', 'rj45'));
-			seen[fallback_wan] = true;
+		cfg.foreach('network', 'interface', (s) => {
+			let iname = s['.name'];
+			if (!iname || iname == 'loopback' || iname == 'lan')
+				return;
+			let d = strip_vlan(type(s.device) == 'string' ? s.device : (type(s.ifname) == 'string' ? s.ifname : null));
+			if (type(d) == 'string' && is_physical_wired_dev(d, switch_cpu_devs))
+				wan_phys_devs[d] = true;
+		});
+
+		let wan_count = length(wans ?? []);
+		for (let w in (wans ?? [])) {
+			let wan_dev = resolve_wan_phys(w);
+			if (type(wan_dev) == 'string' && !seen[wan_dev] && fs.access('/sys/class/net/' + wan_dev + '/carrier') && !switch_cpu_devs[wan_dev]) {
+				let label = wan_count > 1 ? w.label : 'WAN';
+				push(ports, read_netdev_port(wan_dev, label, 'wan', 'rj45'));
+				seen[wan_dev] = true;
+			}
+		}
+		if (!length(ports)) {
+			let fallback_wan = strip_vlan(board_cfg?.network?.wan?.device);
+			if (type(fallback_wan) == 'string' && fs.access('/sys/class/net/' + fallback_wan + '/carrier') && !switch_cpu_devs[fallback_wan]) {
+				push(ports, read_netdev_port(fallback_wan, 'WAN', 'wan', 'rj45'));
+				seen[fallback_wan] = true;
+			}
 		}
 	}
 
@@ -763,7 +765,7 @@ function collect_ports(wans, lan_status) {
 	return ports;
 }
 
-let ports = collect_ports(wan_info.wans, lan);
+let ports = collect_ports(wan_info.wans, lan, wan_info.role);
 
 function collect_usb_ports() {
 	let hubs = [];
@@ -1086,6 +1088,8 @@ for (let w in wan_info.wans) {
 	push(wans_out, {
 		name: w.name,
 		label: w.label,
+		role: w.role,
+		bypass: w.bypass,
 		up: w.up,
 		device: w.device,
 		phys_device: w.phys_device,
@@ -1131,6 +1135,8 @@ let response = {
 	},
 	wan: {
 		name: iface,
+		role: wan_info.role,
+		bypass: wan_info.bypass,
 		up: wan_info.total_count > 0 ? wan_info.any_up : null,
 		device: primary_out?.device ?? null,
 		proto: primary_out?.proto ?? null,

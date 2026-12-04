@@ -340,11 +340,11 @@ function create_bound_socket(wan_ip, wan_dev) {
 	if (!s) die('无法创建 UDP 套接字');
 	if (!s.bind({ family: sock.AF_INET, address: wan_ip, port: 0 })) {
 		s.close();
-		die('无法绑定 WAN IPv4');
+		die('无法绑定出口 IPv4');
 	}
 	if (wan_dev && !s.setopt(sock.SOL_SOCKET, sock.SO_BINDTODEVICE, wan_dev)) {
 		s.close();
-		die('无法绑定 WAN 出口');
+		die('无法绑定出口网卡');
 	}
 	return s;
 }
@@ -424,7 +424,7 @@ function probe_single_wan(w, candidates, has_bin, prev_entry) {
 	};
 	try {
 		if (!w?.up || !res.wan_ip)
-			die('WAN 没有可用 IPv4');
+			die('上联接口没有可用 IPv4');
 
 		if (!has_bin && !sock) {
 			if (sock_err)

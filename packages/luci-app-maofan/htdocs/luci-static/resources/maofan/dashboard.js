@@ -708,6 +708,7 @@ function mount(root, api) {
 	var fallbackDeviceRates = {};
 	var last = null;
 	var lastWanDevice = null;
+	var selectedWanName = null;
 	var samples = [];
 	var trafficView = '15m'; // '15m' | 'today' | '7d'
 	var showAllDevices = false;
@@ -734,7 +735,7 @@ function mount(root, api) {
 
 	var css = document.createElement('link');
 	css.rel = 'stylesheet';
-	css.href = (typeof L !== 'undefined' ? L.resource() : '/resources') + '/maofan/dashboard.css?v=' + VERSION + '-1';
+	css.href = (typeof L !== 'undefined' ? L.resource() : '/resources') + '/maofan/dashboard.css?v=' + VERSION + '-2';
 	document.head.appendChild(css);
 	root.classList.add('mf-dashboard');
 
@@ -1122,7 +1123,7 @@ function mount(root, api) {
 			var valWrap = add(el('div', 'mf-kpi-val'), [numEl, unitEl]);
 			var noteEl = el('div', 'mf-note', noteText);
 			add(c, [head, valWrap, noteEl]);
-			return { card: c, numEl: numEl, unitEl: unitEl };
+			return { card: c, numEl: numEl, unitEl: unitEl, noteEl: noteEl };
 		}
 
 		var downCard = makeRateCard('下载速率', 'down', 'mf-down', 'WAN 实际接收速率');
@@ -1243,10 +1244,12 @@ function mount(root, api) {
 
 		// Internet info card (aligned strictly to match Traffic chart height)
 		var internetCard = el('section', 'mf-card mf-equal-card mf-internet-card');
+		var wanTabsEl = el('div', 'mf-seg mf-seg-xs mf-wan-tabs');
+		wanTabsEl.style.display = 'none';
 		var wanProtoDot = el('i', 'mf-proto-dot');
 		var wanProtoText = el('span', '', '');
 		var wanProtoPill = add(el('span', 'mf-inet-pill'), [wanProtoDot, wanProtoText]);
-		var internetHeadExtra = add(el('div', 'mf-inet-head-extra'), [wanProtoPill]);
+		var internetHeadExtra = add(el('div', 'mf-inet-head-extra'), [wanTabsEl, wanProtoPill]);
 
 		function makeInfoRow(label) {
 			var valEl = el('strong', 'mf-row-val', '—');
@@ -1484,8 +1487,10 @@ function mount(root, api) {
 			errorEl: errorEl,
 			downNum: downCard.numEl,
 			downUnit: downCard.unitEl,
+			downNote: downCard.noteEl,
 			upNum: upCard.numEl,
 			upUnit: upCard.unitEl,
+			upNote: upCard.noteEl,
 			connNum: connNumEl,
 			connMax: connMaxEl,
 			connFill: connFill,
@@ -1503,6 +1508,7 @@ function mount(root, api) {
 			trafficSubEl: trafficSubEl,
 			trafficViewBtns: trafficViewBtns,
 			chart: chartCtrl,
+			wanTabsEl: wanTabsEl,
 			wanProtoPill: wanProtoPill,
 			wanProtoDot: wanProtoDot,
 			wanProtoText: wanProtoText,
@@ -1840,11 +1846,13 @@ function mount(root, api) {
 	}
 
 	function ingestSamples(s) {
-		var wanDev = s.wan && s.wan.device;
-		if (lastWanDevice != null && wanDev != null && wanDev !== lastWanDevice)
+		var wanKey = (Array.isArray(s.wans) && s.wans.length > 1)
+			? s.wans.map(function(w) { return w.name; }).join(',')
+			: (s.wan && s.wan.device);
+		if (lastWanDevice != null && wanKey != null && wanKey !== lastWanDevice)
 			samples = [];
-		if (wanDev != null)
-			lastWanDevice = wanDev;
+		if (wanKey != null)
+			lastWanDevice = wanKey;
 
 		if (s.history && Array.isArray(s.history.wan)) {
 			samples = core.mergeHistory(samples, s.history.wan, s.time, 900);
@@ -1910,10 +1918,30 @@ function mount(root, api) {
 		if (s.update)
 			maybeCheckUpdate(s.update);
 
-		var wanUp = !!(s.wan && s.wan.up);
-		ui.statusEl.classList.toggle('is-down', !wanUp);
-		ui.statusDot.classList.toggle('is-down', !wanUp);
-		setText(ui.statusWanText, wanUp ? '网络正常' : 'WAN 未连接');
+		var wanSummary = core.summarizeWans(s.wans, s.wan);
+		var isMultiWan = wanSummary.total > 1;
+		var activeWan = core.pickActiveWan(wanSummary.list, selectedWanName, s.wan) || s.wan;
+		selectedWanName = activeWan ? activeWan.name : null;
+		var activeNat = isMultiWan
+			? (activeWan && activeWan.nat)
+			: ((activeWan && activeWan.nat !== undefined) ? activeWan.nat : s.nat);
+
+		ui.statusEl.classList.toggle('is-down', wanSummary.state === 'down');
+		ui.statusEl.classList.toggle('is-warn', wanSummary.state === 'partial');
+		ui.statusDot.classList.toggle('is-down', wanSummary.state === 'down');
+		ui.statusDot.classList.toggle('is-warn', wanSummary.state === 'partial');
+		var statusWanText;
+		if (isMultiWan) {
+			if (wanSummary.state === 'ok')
+				statusWanText = wanSummary.total === 2 ? '双 WAN 正常' : ('多 WAN 正常（' + wanSummary.online + '/' + wanSummary.total + '）');
+			else if (wanSummary.state === 'partial')
+				statusWanText = 'WAN 部分在线（' + wanSummary.online + '/' + wanSummary.total + ' · ' + wanSummary.offlineNames.join(', ') + ' 离线）';
+			else
+				statusWanText = 'WAN 均未连接';
+		} else {
+			statusWanText = wanSummary.state !== 'down' ? '网络正常' : 'WAN 未连接';
+		}
+		setText(ui.statusWanText, statusWanText);
 		setText(ui.statusDevText, (s.clients || []).length + ' 台在线客户端');
 		setText(ui.statusUptimeText, '已运行 ' + formatUptime(s.uptime));
 
@@ -1932,6 +1960,38 @@ function mount(root, api) {
 		var upP = core.rateParts(rates.tx);
 		setText(ui.upNum, upP.num);
 		setText(ui.upUnit, upP.unit);
+
+		if (!isMultiWan) {
+			ui.downNote.className = 'mf-note';
+			ui.upNote.className = 'mf-note';
+			setText(ui.downNote, 'WAN 实际接收速率');
+			setText(ui.upNote, 'WAN 实际发送速率');
+			ui.downNote.removeAttribute('title');
+			ui.upNote.removeAttribute('title');
+		} else {
+			var downParts = [];
+			var upParts = [];
+			var hasPerWanRate = false;
+			wanSummary.list.forEach(function(w) {
+				var lbl = w.label || w.name;
+				if (!w.up) {
+					downParts.push(lbl + ' 离线');
+					upParts.push(lbl + ' 离线');
+				} else if (w.rate && w.rate.rx != null) {
+					hasPerWanRate = true;
+					downParts.push(lbl + ' ' + core.rate(w.rate.rx));
+					upParts.push(lbl + ' ' + core.rate(w.rate.tx));
+				}
+			});
+			ui.downNote.className = 'mf-note mf-kpi-note-multi';
+			ui.upNote.className = 'mf-note mf-kpi-note-multi';
+			var downNoteText = hasPerWanRate ? downParts.join(' · ') : '多 WAN 聚合接收速率';
+			var upNoteText = hasPerWanRate ? upParts.join(' · ') : '多 WAN 聚合发送速率';
+			setText(ui.downNote, downNoteText);
+			setText(ui.upNote, upNoteText);
+			ui.downNote.title = downNoteText;
+			ui.upNote.title = upNoteText;
+		}
 
 		// KPI: Connections with progress bar
 		var cCount = s.connections && s.connections.count;
@@ -1955,21 +2015,21 @@ function mount(root, api) {
 		var natInfo;
 		if (s.nat_running)
 			natInfo = { text: '检测中…', cls: 'info' };
-		else if (s.nat && s.time - s.nat.time > 86400)
+		else if (activeNat && s.time - activeNat.time > 86400)
 			natInfo = { text: '检测已过期', cls: 'muted' };
-		else if (s.nat && s.nat.type === 'unknown' && s.nat.error && s.nat.error.indexOf('maofan-stun') >= 0)
+		else if (activeNat && activeNat.type === 'unknown' && activeNat.error && activeNat.error.indexOf('maofan-stun') >= 0)
 			natInfo = { text: '需在线检测', cls: 'muted' };
 		else
-			natInfo = natMap[(s.nat || {}).type] || { text: '尚未检测', cls: 'muted' };
+			natInfo = natMap[(activeNat || {}).type] || { text: '尚未检测', cls: 'muted' };
 
 		var longNatBadge = natInfo.text.length >= 16;
 		ui.natBadge.className = 'mf-badge ' + natInfo.cls + (longNatBadge ? ' is-compact' : '');
 		setText(ui.natBadge, natInfo.text);
-		var natNote = 'stun6.gou.fan';
-		if (s.nat && s.nat.time) {
-			var ageMin = Math.max(0, Math.floor((s.time - s.nat.time) / 60));
+		var natNote = isMultiWan ? ((activeWan.label || activeWan.name) + ' · stun6.gou.fan') : 'stun6.gou.fan';
+		if (activeNat && activeNat.time) {
+			var ageMin = Math.max(0, Math.floor((s.time - activeNat.time) / 60));
 			var ageText = ageMin < 1 ? '刚刚' : (ageMin < 60 ? (ageMin + ' 分钟前') : (Math.floor(ageMin / 60) + ' 小时前'));
-			natNote = 'WAN 口 · ' + ageText;
+			natNote = (isMultiWan ? (activeWan.label || activeWan.name) : 'WAN 口') + ' · ' + ageText;
 		}
 		setText(ui.natNote, natNote);
 		ui.natBtn.disabled = !!s.nat_running;
@@ -1982,27 +2042,56 @@ function mount(root, api) {
 		updatePorts(s.ports, s.usb_ports);
 
 		// Internet info (PPPoE = green, DHCP/Static = yellow, offline = red)
-		var isPppoe = String(s.wan.proto || '').toLowerCase() === 'pppoe';
+		if (isMultiWan) {
+			var tabsSig = wanSummary.list.map(function(w) {
+				return w.name + ':' + (w.up ? 1 : 0) + ':' + (w.name === selectedWanName ? 1 : 0);
+			}).join('|');
+			if (ui.wanTabsEl.dataset.sig !== tabsSig) {
+				ui.wanTabsEl.dataset.sig = tabsSig;
+				ui.wanTabsEl.replaceChildren.apply(ui.wanTabsEl, wanSummary.list.map(function(w) {
+					var active = w.name === selectedWanName;
+					var btn = el('button', 'mf-seg-btn mf-wan-tab-btn' + (active ? ' is-active' : ''));
+					btn.type = 'button';
+					btn.title = w.name + (w.up ? '（在线）' : '（离线）');
+					add(btn, [
+						el('i', 'mf-wan-tab-dot ' + (w.up ? 'is-up' : 'is-down')),
+						el('span', '', w.label || w.name)
+					]);
+					btn.onclick = function() {
+						selectedWanName = w.name;
+						if (latest)
+							updateView(latest);
+					};
+					return btn;
+				}));
+			}
+			ui.wanTabsEl.style.display = '';
+		} else {
+			ui.wanTabsEl.style.display = 'none';
+		}
+
+		var wanUp = !!(activeWan && activeWan.up);
+		var isPppoe = String((activeWan && activeWan.proto) || '').toLowerCase() === 'pppoe';
 		ui.wanProtoPill.classList.toggle('is-down', !wanUp);
 		ui.wanProtoPill.classList.toggle('is-warn', wanUp && !isPppoe);
 		ui.wanProtoDot.classList.toggle('is-up', wanUp);
-		setText(ui.wanProtoText, wanUp ? formatWanProto(s.wan.proto) : '未联网');
-		setText(ui.wanIpEl, s.wan.ip);
-		setText(ui.pubIpEl, s.nat && s.nat.public_ip);
-		setText(ui.gwEl, s.wan.gateway);
-		var lat = s.wan.gateway_latency_ms;
+		setText(ui.wanProtoText, wanUp ? formatWanProto(activeWan.proto) : '未联网');
+		setText(ui.wanIpEl, activeWan && activeWan.ip);
+		setText(ui.pubIpEl, activeNat && activeNat.public_ip);
+		setText(ui.gwEl, activeWan && activeWan.gateway);
+		var lat = activeWan && activeWan.gateway_latency_ms;
 		if (lat != null && Number.isFinite(lat)) {
 			var latText = lat < 1 ? '<1 ms' : (Math.round(lat) + ' ms');
 			var latCls = lat <= 15 ? 'ok' : (lat <= 50 ? 'warn' : 'danger');
 			ui.gwLatPill.className = 'mf-badge-sm mf-gw-lat-pill ' + latCls;
 			setText(ui.gwLatPill, latText);
-			ui.gwLatPill.title = '路由器到默认网关 ' + s.wan.gateway + ' 的 ICMP 往返延迟';
+			ui.gwLatPill.title = '路由器到默认网关 ' + activeWan.gateway + ' 的 ICMP 往返延迟';
 		} else {
 			ui.gwLatPill.className = 'mf-badge-sm muted mf-gw-lat-pill';
 			setText(ui.gwLatPill, wanUp ? '检测中' : '—');
 			ui.gwLatPill.title = '等待首次网关延迟探测';
 		}
-		var dnsList = (s.wan.dns || []).slice(0, 2);
+		var dnsList = ((activeWan && activeWan.dns) || []).slice(0, 2);
 		var dnsKey = dnsList.join(',');
 		if (ui.dnsEl.dataset.dnsKey !== dnsKey) {
 			ui.dnsEl.dataset.dnsKey = dnsKey;
@@ -2014,9 +2103,9 @@ function mount(root, api) {
 				ui.dnsEl.replaceChildren(el('span', 'mf-row-val is-muted', '—'));
 			}
 		}
-		var v6Addr = (s.wan && s.wan.ipv6_addr) || null;
-		var v6Prefix = (s.wan && s.wan.ipv6_prefix) || null;
-		var v6Primary = v6Addr || v6Prefix || (s.wan && s.wan.ipv6) || null;
+		var v6Addr = (activeWan && activeWan.ipv6_addr) || null;
+		var v6Prefix = (activeWan && activeWan.ipv6_prefix) || null;
+		var v6Primary = v6Addr || v6Prefix || (activeWan && activeWan.ipv6) || null;
 		var v6Key = (v6Primary || '') + '|' + (v6Prefix || '');
 		if (ui.ipv6El.dataset.v6Key !== v6Key) {
 			ui.ipv6El.dataset.v6Key = v6Key;
@@ -2061,7 +2150,7 @@ function mount(root, api) {
 			}
 		}
 
-		var status = core.ipStatus(s.wan, s.nat, s.time);
+		var status = core.ipStatus(activeWan, activeNat, s.time);
 		ui.pubIpEl.title = status.text;
 
 		// Clients (Online & Offline)

@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import { connect } from 'ubus';
 import { cursor } from 'uci';
 import { sample_conntrack_flow, prune_conntrack_flows } from './conntrack-accounting.uc';
+import { discover_wans, sample_wan_counters } from './wan.uc';
 
 const HISTORY_PATH = '/tmp/maofan-history.json';
 const HISTORY_TMP = '/tmp/maofan-history.json.new';
@@ -33,10 +34,6 @@ signal('SIGTERM', () => { running = false; });
 signal('SIGINT', () => { running = false; });
 
 const cfg = cursor();
-let iface = cfg.get('maofan', 'main', 'wan') ?? 'wan';
-if (!match(iface, /^[A-Za-z0-9_]{1,32}$/))
-	iface = 'wan';
-
 let stun_host = cfg.get('maofan', 'main', 'stun_host') ?? 'stun6.gou.fan';
 let auto_nat = (cfg.get('maofan', 'main', 'auto_nat') ?? '1') != '0';
 let wallpaper_mode = lc(trim(cfg.get('maofan', 'main', 'wallpaper_mode') ?? 'bing'));
@@ -179,14 +176,21 @@ function read_nlbw_totals() {
 	return totals;
 }
 
-function load_existing(now) {
+function load_existing(now, wan_info) {
 	let raw = fs.readfile(HISTORY_PATH);
 	if (!raw)
 		return null;
 	try {
 		let data = json(raw);
-		if (type(data) != 'object' || data.wan != iface)
+		if (type(data) != 'object')
 			return null;
+		let primary_name = wan_info?.primary?.name ?? 'wan';
+		if (data.wan_sig != null) {
+			if (data.wan_sig != wan_info.signature)
+				return null;
+		} else if (data.wan != primary_name) {
+			return null;
+		}
 		if (now - (data.updated ?? 0) > history_seconds)
 			return null;
 		return data;
@@ -196,9 +200,13 @@ function load_existing(now) {
 }
 
 let wan_device = null;
+let wan_names = [];
+let wan_sig = '';
+let wan_up_devices = [];
 let wan_samples = [];
 let wan_latest = null;
-let prev_wan = null;
+let wan_rates = {};
+let prev_wan_counters = {};
 let prev_cpu = null;
 let cpu_percent = null;
 
@@ -209,12 +217,10 @@ let prev_totals_mono = null;
 let last_device_poll_mono = -DEVICE_INTERVAL;
 let last_nat_attempt_mono = -NAT_RETRY_COOLDOWN;
 let last_wp_attempt_mono = -WALLPAPER_RETRY_COOLDOWN;
-let last_wan_up = null;
-let last_wan_uptime = null;
-let last_ping_mono = -PING_INTERVAL;
+let last_wan_state = {};
+let wan_latencies = {};
 let gateway_latency_ms = null;
 let gateway_latency_ip = null;
-let gateway_ping_miss = 0;
 
 // Built-in conntrack per-device traffic fallback (zero extra dependencies when nlbwmon is absent)
 const CT_POLL_INTERVAL = 6;
@@ -230,31 +236,52 @@ let ct_last_poll_mono = -CT_POLL_INTERVAL;
 let lan_ip_to_mac = {};
 let lan_self_ip = null;
 
-function probe_gateway_latency(wan_status) {
-	let gw = null;
-	for (let r in (wan_status?.route ?? [])) {
-		if (r?.target == '0.0.0.0' && r?.mask == 0 && r?.nexthop) {
-			gw = r.nexthop;
-			break;
+function probe_all_gateways(mono, wan_info) {
+	let active = {};
+	for (let w in (wan_info?.wans ?? [])) {
+		active[w.name] = true;
+		let gw = w.gateway;
+		if (!w.up || !gw || !match(gw, /^\d+\.\d+\.\d+\.\d+$/)) {
+			wan_latencies[w.name] = { ms: null, ip: null, miss: 0, last_mono: mono ?? 0 };
+			continue;
 		}
+		let st = wan_latencies[w.name] ?? { ms: null, ip: gw, miss: 0, last_mono: -PING_INTERVAL };
+		if (st.ip != gw) {
+			st.ip = gw;
+			st.ms = null;
+			st.miss = 0;
+			st.last_mono = -PING_INTERVAL;
+		}
+		let ping_gap = st.miss >= 3 ? (PING_INTERVAL * 4) : PING_INTERVAL;
+		if (mono != null && (mono - st.last_mono) >= ping_gap) {
+			st.last_mono = mono;
+			let iface_opt = (type(w.device) == 'string' && match(w.device, /^[A-Za-z0-9_.:-]{1,32}$/))
+				? ('-I ' + w.device + ' ')
+				: '';
+			let out = run_command('/bin/ping -c 1 -W 1 ' + iface_opt + gw + ' 2>/dev/null');
+			let m = match(out, /time[=<]([0-9.]+)\s*ms/);
+			if (m) {
+				st.ms = int((+m[1]) * 10.0 + 0.5) / 10.0;
+				st.miss = 0;
+			} else {
+				st.miss++;
+				if (st.miss >= 3)
+					st.ms = null;
+			}
+		}
+		wan_latencies[w.name] = st;
 	}
-	if (!gw || !match(gw, /^\d+\.\d+\.\d+\.\d+$/)) {
+	for (let k in keys(wan_latencies)) {
+		if (!active[k])
+			delete wan_latencies[k];
+	}
+	let p = wan_info?.primary;
+	if (p && wan_latencies[p.name]) {
+		gateway_latency_ms = wan_latencies[p.name].ms;
+		gateway_latency_ip = wan_latencies[p.name].ip;
+	} else {
 		gateway_latency_ms = null;
 		gateway_latency_ip = null;
-		return;
-	}
-	let out = run_command('/bin/ping -c 1 -W 1 ' + gw + ' 2>/dev/null');
-	let m = match(out, /time[=<]([0-9.]+)\s*ms/);
-	if (m) {
-		gateway_latency_ms = int((+m[1]) * 10.0 + 0.5) / 10.0;
-		gateway_latency_ip = gw;
-		gateway_ping_miss = 0;
-	} else {
-		gateway_ping_miss++;
-		if (gateway_ping_miss >= 3) {
-			gateway_latency_ms = null;
-			gateway_latency_ip = gw;
-		}
 	}
 }
 
@@ -594,24 +621,35 @@ function clone_ct_totals() {
 
 write_daily_ram(time());
 
-function maybe_trigger_nat(now, mono, wan_status, dev) {
-	let is_up = !!wan_status?.up;
-	let wan_uptime = type(wan_status?.uptime) == 'int' ? wan_status.uptime : null;
+function maybe_trigger_nat(now, mono, wan_info) {
 	let reconnected = false;
-	if (is_up) {
-		if (last_wan_up === false)
-			reconnected = true;
-		else if (last_wan_uptime != null && wan_uptime != null && wan_uptime + 10 < last_wan_uptime)
-			reconnected = true;
-	}
-	last_wan_up = is_up;
-	if (wan_uptime != null)
-		last_wan_uptime = wan_uptime;
+	let online_wans = [];
+	let active = {};
 
-	if (!auto_nat || !is_up)
-		return;
-	let wan_ip = wan_status['ipv4-address']?.[0]?.address;
-	if (!wan_ip || !dev)
+	for (let w in (wan_info?.wans ?? [])) {
+		active[w.name] = true;
+		let is_up = !!w.up;
+		let wan_uptime = w.uptime;
+		let prev_st = last_wan_state[w.name];
+		if (is_up) {
+			if (prev_st && prev_st.up === false)
+				reconnected = true;
+			else if (prev_st && prev_st.uptime != null && wan_uptime != null && wan_uptime + 10 < prev_st.uptime)
+				reconnected = true;
+			if (w.ip && w.device)
+				push(online_wans, w);
+		}
+		last_wan_state[w.name] = {
+			up: is_up,
+			uptime: wan_uptime ?? prev_st?.uptime ?? null
+		};
+	}
+	for (let k in keys(last_wan_state)) {
+		if (!active[k])
+			delete last_wan_state[k];
+	}
+
+	if (!auto_nat || !length(online_wans))
 		return;
 	if (fs.access(NAT_LOCK))
 		return;
@@ -624,17 +662,31 @@ function maybe_trigger_nat(now, mono, wan_status, dev) {
 		try { nat = json(raw); } catch (e) {}
 	}
 
-	let need = false;
-	if (reconnected)
-		need = true;
-	else if (!nat || type(nat) != 'object')
-		need = true;
-	else if (nat.wan_ip != wan_ip || nat.device != dev || nat.server != stun_host)
-		need = true;
-	else if (nat.error || !nat.public_ip)
-		need = (now - (nat.time ?? 0)) >= NAT_RETRY_COOLDOWN;
-	else if ((now - (nat.time ?? 0)) >= NAT_REFRESH_INTERVAL)
-		need = true;
+	let need = reconnected || !nat || type(nat) != 'object';
+	if (!need) {
+		for (let w in online_wans) {
+			let wnat = nat.wans?.[w.name];
+			if (!wnat && !nat.wans && nat.wan_ip == w.ip && nat.device == w.device)
+				wnat = nat;
+			if (!wnat || type(wnat) != 'object') {
+				need = true;
+				break;
+			}
+			if (wnat.wan_ip != w.ip || wnat.device != w.device || wnat.server != stun_host) {
+				need = true;
+				break;
+			}
+			if (wnat.error || !wnat.public_ip) {
+				if ((now - (wnat.time ?? 0)) >= NAT_RETRY_COOLDOWN) {
+					need = true;
+					break;
+				}
+			} else if ((now - (wnat.time ?? 0)) >= NAT_REFRESH_INTERVAL) {
+				need = true;
+				break;
+			}
+		}
+	}
 
 	if (!need)
 		return;
@@ -644,7 +696,11 @@ function maybe_trigger_nat(now, mono, wan_status, dev) {
 }
 
 // Warm restore recent RAM history on service reload/restart.
-let existing = load_existing(time());
+let init_wan_info = discover_wans(cfg, ubus_call);
+wan_names = map(init_wan_info.wans, w => w.name);
+wan_sig = init_wan_info.signature;
+wan_up_devices = init_wan_info.up_devices;
+let existing = load_existing(time(), init_wan_info);
 if (existing) {
 	wan_device = existing.device;
 	if (type(existing.wan_samples) == 'array') {
@@ -671,7 +727,7 @@ if (existing) {
 	cpu_percent = existing.cpu_percent ?? null;
 }
 
-function write_history(now, mono) {
+function write_history(now, mono, primary_name) {
 	let exported_devices = {};
 	for (let mac, item in devices) {
 		exported_devices[mac] = {
@@ -681,16 +737,24 @@ function write_history(now, mono) {
 			seen: item.seen
 		};
 	}
+	let exported_lat = {};
+	for (let name, st in wan_latencies)
+		exported_lat[name] = { ms: st.ms, ip: st.ip };
 	let payload = {
-		version: 1,
+		version: 2,
 		updated: now,
 		uptime: mono,
 		interval: interval,
-		wan: iface,
+		wan: primary_name ?? 'wan',
+		wan_sig: wan_sig,
+		wans: wan_names,
 		device: wan_device,
+		up_devices: wan_up_devices,
 		cpu_percent: cpu_percent,
 		gateway_latency_ms: gateway_latency_ms,
 		gateway_latency_ip: gateway_latency_ip,
+		wan_latencies: exported_lat,
+		wan_rates: wan_rates,
 		wan_latest: wan_latest,
 		wan_samples: wan_samples,
 		accounting_source: accounting_source,
@@ -715,53 +779,65 @@ while (running) {
 	let now = time();
 	let mono = read_uptime();
 
-	// 1. WAN counters & rate history
-	let wan = ubus_call('network.interface.' + iface, 'status');
-	let dev = wan.l3_device;
-	if (type(dev) == 'string' && match(dev, /^[A-Za-z0-9_.:-]{1,32}$/)) {
-		if (wan_device != null && wan_device != dev) {
-			wan_samples = [];
-			wan_latest = null;
-			prev_wan = null;
-		}
-		wan_device = dev;
+	// 1. Aggregated multi-WAN counters & rate history
+	let wan_info = discover_wans(cfg, ubus_call);
+	let primary = wan_info.primary;
+	wan_names = map(wan_info.wans, w => w.name);
+	wan_sig = wan_info.signature;
+	wan_up_devices = wan_info.up_devices;
+	wan_device = primary?.device ?? null;
+
+	let cur_devs = [];
+	let seen_dev = {};
+	for (let w in wan_info.wans) {
+		let dev = w.device;
+		if (!w.up || type(dev) != 'string' || !match(dev, /^[A-Za-z0-9_.:-]{1,32}$/) || seen_dev[dev])
+			continue;
+		seen_dev[dev] = true;
 		let rx = read_num('/sys/class/net/' + dev + '/statistics/rx_bytes');
 		let tx = read_num('/sys/class/net/' + dev + '/statistics/tx_bytes');
-		if (rx != null && tx != null && mono != null) {
-			if (prev_wan && prev_wan.dev == dev) {
-				let dt = mono - prev_wan.mono;
-				let max_dt = interval * 5 > 30 ? interval * 5 : 30;
-				if (dt > 0 && dt <= max_dt && rx >= prev_wan.rx && tx >= prev_wan.tx) {
-					let drx_w = rx - prev_wan.rx;
-					let dtx_w = tx - prev_wan.tx;
-					let rx_rate = int(drx_w / dt + 0.5);
-					let tx_rate = int(dtx_w / dt + 0.5);
-					wan_latest = { time: now, rx: rx_rate, tx: tx_rate };
-					push(wan_samples, [now, rx_rate, tx_rate]);
+		if (rx != null && tx != null)
+			push(cur_devs, { dev: dev, rx: rx, tx: tx });
+	}
 
-					// Accumulate whole-home WAN hourly & daily totals
-					let lt_now = localtime(now);
-					let cur_day = sprintf('%04d-%02d-%02d', lt_now.year, lt_now.mon, lt_now.mday);
-					if (wan_hourly_day != cur_day) {
-						wan_hourly_day = cur_day;
-						wan_hourly = empty_hourly();
-					}
-					let hr = lt_now.hour ?? 0;
-					if (hr >= 0 && hr < 24 && (drx_w > 0 || dtx_w > 0)) {
-						wan_hourly[hr][0] += drx_w;
-						wan_hourly[hr][1] += dtx_w;
-						let wd = wan_days[cur_day] ?? [0, 0];
-						wd[0] += drx_w;
-						wd[1] += dtx_w;
-						wan_days[cur_day] = wd;
-						daily_dirty = true;
-					}
-				}
+	if (length(cur_devs) && mono != null) {
+		let res = sample_wan_counters(prev_wan_counters, cur_devs, mono, interval);
+		prev_wan_counters = res.next_prev;
+
+		let next_rates = {};
+		for (let w in wan_info.wans) {
+			if (w.up && w.device && res.per_dev[w.device]) {
+				let r = res.per_dev[w.device];
+				next_rates[w.name] = { time: now, rx: r.rx, tx: r.tx };
 			}
-			prev_wan = { dev, rx, tx, mono };
+		}
+		wan_rates = next_rates;
+
+		if (res.has_sample) {
+			wan_latest = { time: now, rx: res.total_rx_rate, tx: res.total_tx_rate };
+			push(wan_samples, [now, res.total_rx_rate, res.total_tx_rate]);
+
+			// Accumulate whole-home WAN hourly & daily totals
+			let lt_now = localtime(now);
+			let cur_day = sprintf('%04d-%02d-%02d', lt_now.year, lt_now.mon, lt_now.mday);
+			if (wan_hourly_day != cur_day) {
+				wan_hourly_day = cur_day;
+				wan_hourly = empty_hourly();
+			}
+			let hr = lt_now.hour ?? 0;
+			if (hr >= 0 && hr < 24 && (res.total_drx > 0 || res.total_dtx > 0)) {
+				wan_hourly[hr][0] += res.total_drx;
+				wan_hourly[hr][1] += res.total_dtx;
+				let wd = wan_days[cur_day] ?? [0, 0];
+				wd[0] += res.total_drx;
+				wd[1] += res.total_dtx;
+				wan_days[cur_day] = wd;
+				daily_dirty = true;
+			}
 		}
 	} else {
-		prev_wan = null;
+		prev_wan_counters = {};
+		wan_rates = {};
 		wan_latest = null;
 	}
 
@@ -902,18 +978,14 @@ while (running) {
 		}
 	}
 
-	// 4. Low-frequency WAN gateway ICMP latency probe (every 15s, backs off if unreachable)
-	let ping_gap = gateway_ping_miss >= 3 ? (PING_INTERVAL * 4) : PING_INTERVAL;
-	if (mono != null && (mono - last_ping_mono) >= ping_gap) {
-		last_ping_mono = mono;
-		probe_gateway_latency(wan);
-	}
+	// 4. Low-frequency per-WAN gateway ICMP latency probe (every 15s, backs off if unreachable)
+	probe_all_gateways(mono, wan_info);
 
 	// 5. Auto NAT & public IPv4 refresh (on boot, WAN IP change, or before 12h expiry)
-	maybe_trigger_nat(now, mono, wan, dev);
+	maybe_trigger_nat(now, mono, wan_info);
 
 	// 6. Refresh Bing daily wallpaper URL cache in RAM (every 6h, non-blocking)
-	if (wallpaper_mode == 'bing' && wan?.up && mono != null && (mono - last_wp_attempt_mono) >= WALLPAPER_RETRY_COOLDOWN && !fs.access(WALLPAPER_LOCK)) {
+	if (wallpaper_mode == 'bing' && wan_info.any_up && mono != null && (mono - last_wp_attempt_mono) >= WALLPAPER_RETRY_COOLDOWN && !fs.access(WALLPAPER_LOCK)) {
 		let wp_need = true;
 		let wp_raw = fs.readfile(WALLPAPER_PATH);
 		if (wp_raw) {
@@ -929,7 +1001,7 @@ while (running) {
 		}
 	}
 
-	write_history(now, mono);
+	write_history(now, mono, primary?.name);
 	sleep_interruptible(interval);
 }
 

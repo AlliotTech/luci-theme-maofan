@@ -58,4 +58,42 @@ assert.equal(core.compareVersion('0.7.9', '0.8.0'), -1);
 assert.equal(core.compareVersion('0.8.0-r2', '0.8.0-r1'), 1);
 assert.equal(core.compareVersion('invalid', '0.8.0'), 0);
 
-console.log('Passed public-address, freshness, WAN isolation, counter reset, CPU, rateParts, version and history merge checks');
+// Multi-WAN summarization & selection
+const singleSummary = core.summarizeWans(null, { name: 'wan', up: true, ip: '1.2.3.4' });
+assert.equal(singleSummary.total, 1);
+assert.equal(singleSummary.online, 1);
+assert.equal(singleSummary.state, 'ok');
+assert.equal(singleSummary.primary.name, 'wan');
+
+const dualAllUp = core.summarizeWans([
+	{ name: 'wan1', label: 'WAN1', up: true },
+	{ name: 'wan2', label: 'WAN2', up: true }
+]);
+assert.equal(dualAllUp.total, 2);
+assert.equal(dualAllUp.online, 2);
+assert.equal(dualAllUp.state, 'ok');
+assert.deepEqual(dualAllUp.offlineNames, []);
+
+const dualPartial = core.summarizeWans([
+	{ name: 'wan1', label: 'WAN1', up: false },
+	{ name: 'wan2', label: 'WAN2', up: true }
+]);
+assert.equal(dualPartial.total, 2);
+assert.equal(dualPartial.online, 1);
+assert.equal(dualPartial.state, 'partial');
+assert.deepEqual(dualPartial.offlineNames, ['WAN1']);
+assert.equal(dualPartial.primary.name, 'wan2');
+
+const dualDown = core.summarizeWans([
+	{ name: 'wan1', label: 'WAN1', up: false },
+	{ name: 'wan2', label: 'WAN2', up: false }
+]);
+assert.equal(dualDown.state, 'down');
+assert.equal(dualDown.online, 0);
+
+assert.equal(core.pickActiveWan(dualPartial.list, 'wan1', null).name, 'wan1');
+assert.equal(core.pickActiveWan(dualPartial.list, 'missing', null).name, 'wan2');
+assert.equal(core.pickActiveWan(dualPartial.list, null, null).name, 'wan2');
+assert.equal(core.pickActiveWan(null, null, { name: 'wan', up: true }).name, 'wan');
+
+console.log('Passed public-address, freshness, WAN isolation, counter reset, CPU, rateParts, version, multi-WAN and history merge checks');

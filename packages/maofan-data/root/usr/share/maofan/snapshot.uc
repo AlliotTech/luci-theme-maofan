@@ -2,6 +2,7 @@
 import * as fs from 'fs';
 import { connect } from 'ubus';
 import { cursor } from 'uci';
+import { discover_wans, strip_vlan } from './wan.uc';
 
 const HISTORY_PATH = '/tmp/maofan-history.json';
 const bus = connect();
@@ -65,22 +66,34 @@ let now = time();
 let board = call('system', 'board');
 let info = call('system', 'info');
 
-let iface = cfg.get('maofan', 'main', 'wan') ?? 'wan';
-if (!match(iface, /^[A-Za-z0-9_]{1,32}$/))
-	iface = 'wan';
-
-let wan = call('network.interface.' + iface, 'status');
-let wan6 = call('network.interface.' + iface + '6', 'status');
-let dev = wan.l3_device;
-let lan = call('network.interface.lan', 'status');
+let wan_info = discover_wans(cfg, call);
+let primary = wan_info.primary;
+let iface = primary?.name ?? 'wan';
+let dev = primary?.device ?? null;
+let lan = wan_info.by_name['lan'] ?? call('network.interface.lan', 'status');
 
 let counters = null;
-if (type(dev) == 'string' && match(dev, /^[A-Za-z0-9_.:-]{1,32}$/)) {
-	counters = {
-		rx: num('/sys/class/net/' + dev + '/statistics/rx_bytes'),
-		tx: num('/sys/class/net/' + dev + '/statistics/tx_bytes')
-	};
+let wan_counters = {};
+let seen_cdev = {};
+let sum_rx = 0, sum_tx = 0, have_counters = false;
+for (let w in wan_info.wans) {
+	let wdev = w.device;
+	if (w.up && type(wdev) == 'string' && match(wdev, /^[A-Za-z0-9_.:-]{1,32}$/)) {
+		let rx = num('/sys/class/net/' + wdev + '/statistics/rx_bytes');
+		let tx = num('/sys/class/net/' + wdev + '/statistics/tx_bytes');
+		if (rx != null && tx != null) {
+			wan_counters[w.name] = { rx: rx, tx: tx };
+			if (!seen_cdev[wdev]) {
+				seen_cdev[wdev] = true;
+				sum_rx += rx;
+				sum_tx += tx;
+				have_counters = true;
+			}
+		}
+	}
 }
+if (have_counters)
+	counters = { rx: sum_rx, tx: sum_tx };
 
 let proc_stat = split(trim(fs.readfile('/proc/stat') ?? ''), '\n');
 let cpu_line = proc_stat[0] ?? '';
@@ -584,9 +597,10 @@ function is_physical_wired_dev(name, switch_cpu_devs) {
 	return true;
 }
 
-function collect_ports(wan_status, lan_status) {
+function collect_ports(wans, lan_status) {
 	let ports = [];
 	let seen = {};
+	let wan_phys_devs = {};
 	let board_cfg = parse(fs.readfile('/etc/board.json'));
 
 	// Identify switch CPU devices (e.g. eth2) and SFP port masks from board.json
@@ -611,28 +625,58 @@ function collect_ports(wan_status, lan_status) {
 		}
 	}
 
-	// 1. WAN port (strip VLAN suffix like eth0.2 -> eth0 for physical link check)
-	let wan_dev = wan_status?.device ?? board_cfg?.network?.wan?.device;
-	if (type(wan_dev) == 'string' && index(wan_dev, '.') >= 0)
-		wan_dev = split(wan_dev, '.')[0];
-	if (type(wan_dev) == 'string' && fs.access('/sys/class/net/' + wan_dev + '/carrier') && !switch_cpu_devs[wan_dev]) {
-		push(ports, read_netdev_port(wan_dev, 'WAN', 'wan', 'rj45'));
-		seen[wan_dev] = true;
+	let resolve_wan_phys = (w) => {
+		let d = strip_vlan(w?.phys_device ?? w?.status?.device);
+		if (!d && w?.name) {
+			let uci_dev = cfg.get('network', w.name, 'device') ?? cfg.get('network', w.name, 'ifname');
+			if (type(uci_dev) == 'string')
+				d = strip_vlan(uci_dev);
+		}
+		return d;
+	};
+
+	for (let w in (wans ?? [])) {
+		let wd = resolve_wan_phys(w);
+		if (type(wd) == 'string' && length(wd))
+			wan_phys_devs[wd] = true;
+	}
+	cfg.foreach('network', 'interface', (s) => {
+		let iname = s['.name'];
+		if (!iname || iname == 'loopback' || iname == 'lan')
+			return;
+		let d = strip_vlan(type(s.device) == 'string' ? s.device : (type(s.ifname) == 'string' ? s.ifname : null));
+		if (type(d) == 'string' && is_physical_wired_dev(d, switch_cpu_devs))
+			wan_phys_devs[d] = true;
+	});
+
+	// 1. WAN ports (strip VLAN suffix like eth0.2 -> eth0 for physical link check)
+	let wan_count = length(wans ?? []);
+	for (let w in (wans ?? [])) {
+		let wan_dev = resolve_wan_phys(w);
+		if (type(wan_dev) == 'string' && !seen[wan_dev] && fs.access('/sys/class/net/' + wan_dev + '/carrier') && !switch_cpu_devs[wan_dev]) {
+			let label = wan_count > 1 ? w.label : 'WAN';
+			push(ports, read_netdev_port(wan_dev, label, 'wan', 'rj45'));
+			seen[wan_dev] = true;
+		}
+	}
+	if (!length(ports)) {
+		let fallback_wan = strip_vlan(board_cfg?.network?.wan?.device);
+		if (type(fallback_wan) == 'string' && fs.access('/sys/class/net/' + fallback_wan + '/carrier') && !switch_cpu_devs[fallback_wan]) {
+			push(ports, read_netdev_port(fallback_wan, 'WAN', 'wan', 'rj45'));
+			seen[fallback_wan] = true;
+		}
 	}
 
-	// 2. DSA / bridge / standalone LAN ports (board.json + active br-lan/brif + UCI br-lan + sysfs lan*)
+	// 2. DSA / bridge / standalone LAN ports (active br-lan/brif + UCI br-lan + sysfs lan*, board.json fallback)
 	let dsa_lans = [];
 	let add_lan_port = (name) => {
-		if (type(name) != 'string' || seen[name])
+		if (type(name) != 'string' || seen[name] || wan_phys_devs[name])
 			return;
 		if (!is_physical_wired_dev(name, switch_cpu_devs))
 			return;
 		push(dsa_lans, name);
 		seen[name] = true;
 	};
-
-	for (let p in (board_cfg?.network?.lan?.ports ?? []))
-		add_lan_port(p);
 
 	let lan_dev = lan_status?.l3_device ?? lan_status?.device ?? 'br-lan';
 	if (type(lan_dev) == 'string' && match(lan_dev, /^[A-Za-z0-9_-]{1,32}$/)) {
@@ -655,6 +699,11 @@ function collect_ports(wan_status, lan_status) {
 		let name = split(path, '/')[4];
 		if (match(name, /^lan[0-9]+$/))
 			add_lan_port(name);
+	}
+
+	if (!length(dsa_lans)) {
+		for (let p in (board_cfg?.network?.lan?.ports ?? []))
+			add_lan_port(p);
 	}
 
 	sort(dsa_lans, (a, b) => {
@@ -714,7 +763,7 @@ function collect_ports(wan_status, lan_status) {
 	return ports;
 }
 
-let ports = collect_ports(wan, lan);
+let ports = collect_ports(wan_info.wans, lan);
 
 function collect_usb_ports() {
 	let hubs = [];
@@ -795,20 +844,6 @@ function collect_usb_ports() {
 }
 
 let usb_ports = collect_usb_ports();
-
-// Extract default IPv4 gateway & WAN DNS servers
-let wan_gateway = null;
-for (let r in (wan.route ?? [])) {
-	if (r?.target == '0.0.0.0' && r?.mask == 0 && r?.nexthop) {
-		wan_gateway = r.nexthop;
-		break;
-	}
-}
-let wan_dns = [];
-for (let d in (wan['dns-server'] ?? [])) {
-	if (type(d) == 'string' && length(d))
-		push(wan_dns, d);
-}
 
 // Detect nlbwmon accounting cycle label
 let nlbw_period = '本期';
@@ -980,13 +1015,19 @@ sort(offline_list, (a, b) => {
 	return tb - ta;
 });
 
-let nat = parse(fs.readfile('/tmp/maofan-nat.json'));
-if (nat && (
-	nat.wan_ip != wan['ipv4-address']?.[0]?.address ||
-	nat.device != dev ||
-	nat.server != (cfg.get('maofan', 'main', 'stun_host') ?? 'stun6.gou.fan')
-)) {
-	nat = null;
+let stun_host = cfg.get('maofan', 'main', 'stun_host') ?? 'stun6.gou.fan';
+let raw_nat = parse(fs.readfile('/tmp/maofan-nat.json'));
+function match_wan_nat(raw_n, w, shost) {
+	if (!raw_n || type(raw_n) != 'object' || !w)
+		return null;
+	let entry = raw_n.wans?.[w.name];
+	if (!entry && !raw_n.wans)
+		entry = raw_n;
+	if (!entry || type(entry) != 'object')
+		return null;
+	if (entry.wan_ip != w.ip || entry.device != w.device || entry.server != shost)
+		return null;
+	return entry;
 }
 
 // Read RAM ring-buffer cache from maofan-collector (if running & fresh)
@@ -996,7 +1037,8 @@ if (cache && type(cache) == 'object') {
 	let max_stale = (cache.interval ?? 3) * 10;
 	if (max_stale < 30)
 		max_stale = 30;
-	if (cache.wan == iface && cache.device == dev && (now - (cache.updated ?? 0)) <= max_stale)
+	let sig_ok = cache.wan_sig != null ? (cache.wan_sig == wan_info.signature) : (cache.wan == iface);
+	if (sig_ok && (now - (cache.updated ?? 0)) <= max_stale)
 		cache_valid = true;
 }
 
@@ -1034,28 +1076,51 @@ if (!accounting_available && (
 	}
 }
 
-function pick_ipv6_entry(list, with_mask) {
-	if (type(list) != 'array')
-		return null;
-	for (let item in list) {
-		let addr = item?.address;
-		if (type(addr) != 'string' || !length(addr))
-			continue;
-		let la = lc(addr);
-		// Only accept global unicast IPv6 (2000::/3); exclude fe80:: link-local and fc00::/7 ULA
-		if (!match(la, /^[23][0-9a-f]{3}:/))
-			continue;
-		return (with_mask && item.mask != null) ? (addr + '/' + item.mask) : addr;
-	}
-	return null;
+let wans_out = [];
+for (let w in wan_info.wans) {
+	let wlat = (cache_valid && cache.wan_latencies?.[w.name]?.ip == w.gateway)
+		? cache.wan_latencies[w.name].ms
+		: ((cache_valid && w.name == iface && cache.gateway_latency_ip == w.gateway) ? cache.gateway_latency_ms : null);
+	let wrate = cache_valid ? (cache.wan_rates?.[w.name] ?? null) : null;
+	let wnat = match_wan_nat(raw_nat, w, stun_host);
+	push(wans_out, {
+		name: w.name,
+		label: w.label,
+		up: w.up,
+		device: w.device,
+		phys_device: w.phys_device,
+		proto: w.proto,
+		metric: w.metric,
+		uptime: w.uptime,
+		ip: w.ip,
+		gateway: w.gateway,
+		gateway_latency_ms: wlat,
+		dns: w.dns,
+		ipv6: w.ipv6,
+		ipv6_addr: w.ipv6_addr,
+		ipv6_prefix: w.ipv6_prefix,
+		counters: wan_counters[w.name] ?? null,
+		rate: wrate,
+		nat: wnat
+	});
 }
 
-let wan_ipv6_addr = pick_ipv6_entry(wan6['ipv6-address'], false) ??
-	pick_ipv6_entry(wan['ipv6-address'], false);
-let wan_ipv6_prefix = pick_ipv6_entry(wan6['ipv6-prefix'], true) ??
-	pick_ipv6_entry(wan['ipv6-prefix'], true) ??
-	pick_ipv6_entry(wan6['ipv6-prefix-assignment'], true);
-let wan_ipv6_any = wan_ipv6_addr ?? wan_ipv6_prefix;
+let primary_out = null;
+for (let wo in wans_out) {
+	if (wo.name == iface) {
+		primary_out = wo;
+		break;
+	}
+}
+let nat = primary_out?.nat ?? null;
+if (!nat) {
+	for (let wo in wans_out) {
+		if (wo.nat) {
+			nat = wo.nat;
+			break;
+		}
+	}
+}
 
 let response = {
 	time: now,
@@ -1066,17 +1131,22 @@ let response = {
 	},
 	wan: {
 		name: iface,
-		up: wan.up,
-		device: dev,
-		proto: wan.proto,
-		ip: wan['ipv4-address']?.[0]?.address,
-		gateway: wan_gateway,
-		gateway_latency_ms: (cache_valid && cache.gateway_latency_ip == wan_gateway) ? cache.gateway_latency_ms : null,
-		dns: wan_dns,
-		ipv6: wan_ipv6_any,
-		ipv6_addr: wan_ipv6_addr,
-		ipv6_prefix: wan_ipv6_prefix
+		up: wan_info.total_count > 0 ? wan_info.any_up : null,
+		device: primary_out?.device ?? null,
+		proto: primary_out?.proto ?? null,
+		ip: primary_out?.ip ?? null,
+		gateway: primary_out?.gateway ?? null,
+		gateway_latency_ms: primary_out?.gateway_latency_ms ?? null,
+		dns: primary_out?.dns ?? [],
+		ipv6: primary_out?.ipv6 ?? null,
+		ipv6_addr: primary_out?.ipv6_addr ?? null,
+		ipv6_prefix: primary_out?.ipv6_prefix ?? null,
+		online_count: wan_info.online_count,
+		total_count: wan_info.total_count,
+		multi: wan_info.total_count > 1,
+		devices: wan_info.up_devices
 	},
+	wans: wans_out,
 	counters,
 	latest_rate: cache_valid ? cache.wan_latest : null,
 	cpu: ticks,

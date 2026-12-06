@@ -9,7 +9,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'dist'
 OUT.mkdir(exist_ok=True)
-VERSION = '1.1.0-r1'
+VERSION = '1.2.0-r1'
 BUILD_MTIME = int(time.time())
 
 DEPS = {
@@ -55,6 +55,7 @@ def is_executable(path):
 	return (
 		'/rpcd/maofan' in path
 		or '/libexec/maofan-run' in path
+		or '/libexec/maofan-upgrade.sh' in path
 		or 'uci-defaults/' in path
 		or 'etc/init.d/' in path
 	)

@@ -3668,6 +3668,29 @@ html[data-darkmode="true"] .mf-dot.is-down {
 	text-decoration: underline;
 }
 
+.mf-set-gh {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	height: 24px;
+	border-radius: 6px;
+	color: var(--mf-muted);
+	transition: color 0.15s ease, background 0.15s ease;
+}
+
+.mf-set-gh:hover {
+	color: var(--mf-ink);
+	background: rgba(148, 163, 184, 0.14);
+	text-decoration: none;
+}
+
+.mf-gh-ico {
+	width: 15px;
+	height: 15px;
+	display: block;
+}
+
 .mf-set-link-btn:disabled {
 	opacity: 0.55;
 	cursor: default;

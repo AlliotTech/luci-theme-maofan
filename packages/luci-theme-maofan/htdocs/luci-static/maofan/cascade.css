@@ -566,14 +566,15 @@ body > footer a:hover {
 		margin-left: 96px;
 	}
 
-	/* Desktop Top Horizontal Navigation Bar Mode (data-nav="top") */
+	/* Desktop Top Horizontal Navigation Bar Mode (data-nav="top", A2: content-aligned + menu next to brand) */
 	html[data-nav="top"] body > header {
 		inset: 0 0 auto 0;
 		width: 100%;
 		height: 60px;
+		box-sizing: border-box;
 		flex-direction: row;
 		align-items: center;
-		padding: 0 24px;
+		padding: 0 max(28px, calc((100% - 1360px) / 2 + 28px));
 		gap: 12px;
 		border-right: 0;
 		border-bottom: 1px solid var(--mf-border);
@@ -711,14 +712,18 @@ body > footer a:hover {
 		display: none;
 	}
 	html[data-nav="top"] #maincontent.container {
+		box-sizing: border-box;
+		width: 100%;
+		max-width: 1360px;
 		margin: 0 auto;
 		padding: 80px 28px 24px;
-		max-width: 1440px;
 	}
 	html[data-nav="top"] body > footer {
+		box-sizing: border-box;
+		width: 100%;
+		max-width: 1360px;
 		margin: 0 auto 18px;
 		padding: 12px 28px 0;
-		max-width: 1440px;
 	}
 }
 

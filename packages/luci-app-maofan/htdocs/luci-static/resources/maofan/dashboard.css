@@ -3668,7 +3668,14 @@ html[data-darkmode="true"] .mf-dot.is-down {
 	text-decoration: underline;
 }
 
-.mf-set-gh {
+.mf-set-ver-group {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+}
+
+.mf-set-gh,
+.mf-set-sponsor {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -3679,13 +3686,29 @@ html[data-darkmode="true"] .mf-dot.is-down {
 	transition: color 0.15s ease, background 0.15s ease;
 }
 
+.mf-set-gh {
+	margin-left: -4px;
+}
+
 .mf-set-gh:hover {
 	color: var(--mf-ink);
 	background: rgba(148, 163, 184, 0.14);
 	text-decoration: none;
 }
 
-.mf-gh-ico {
+.mf-set-sponsor:hover {
+	color: #e11d48;
+	background: rgba(225, 29, 72, 0.1);
+	text-decoration: none;
+}
+
+html[data-darkmode="true"] .mf-set-sponsor:hover {
+	color: #fb7185;
+	background: rgba(251, 113, 133, 0.14);
+}
+
+.mf-gh-ico,
+.mf-heart-ico {
 	width: 15px;
 	height: 15px;
 	display: block;

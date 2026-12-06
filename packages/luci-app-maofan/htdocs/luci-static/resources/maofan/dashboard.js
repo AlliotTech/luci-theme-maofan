@@ -764,7 +764,7 @@ function mount(root, api) {
 
 	var css = document.createElement('link');
 	css.rel = 'stylesheet';
-	css.href = (typeof L !== 'undefined' ? L.resource() : '/resources') + '/maofan/dashboard.css?v=' + VERSION + '-3';
+	css.href = (typeof L !== 'undefined' ? L.resource() : '/resources') + '/maofan/dashboard.css?v=' + VERSION + '-5';
 	document.head.appendChild(css);
 	root.classList.add('mf-dashboard');
 
@@ -1304,14 +1304,32 @@ function mount(root, api) {
 		ghLink.title = '查看 MaoFan 主题 GitHub 项目主页';
 		ghLink.setAttribute('aria-label', 'GitHub 项目主页');
 		ghLink.appendChild(ghSvg);
+
+		var heartSvg = svgNode('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true', class: 'mf-heart-ico' });
+		heartSvg.appendChild(svgNode('path', {
+			fill: 'none',
+			stroke: 'currentColor',
+			'stroke-width': '1.5',
+			'stroke-linecap': 'round',
+			'stroke-linejoin': 'round',
+			d: 'M8 13.7S2 9.8 2 5.4A3.2 3.2 0 0 1 8 3.6a3.2 3.2 0 0 1 6 1.8c0 4.4-6 8.3-6 8.3z'
+		}));
+		var sponsorLink = el('a', 'mf-set-link mf-set-sponsor');
+		sponsorLink.href = 'https://mao.fan/fadian';
+		sponsorLink.target = '_blank';
+		sponsorLink.rel = 'noreferrer';
+		sponsorLink.title = '为爱发电 · 请作者喝杯咖啡';
+		sponsorLink.setAttribute('aria-label', '赞赏支持');
+		sponsorLink.appendChild(heartSvg);
+
 		var checkUpdBtn = el('button', 'mf-set-link-btn', '检查更新');
 		checkUpdBtn.type = 'button';
 		var footMeta = add(el('div', 'mf-set-foot-meta'), [
-			verMeta,
+			add(el('span', 'mf-set-ver-group'), [ghLink, verMeta]),
 			el('span', 'mf-set-sep', '·'),
-			ghLink,
+			checkUpdBtn,
 			el('span', 'mf-set-sep', '·'),
-			checkUpdBtn
+			sponsorLink
 		]);
 
 		var cancelBtn = el('button', 'mf-btn mf-btn-sm', '取消');
